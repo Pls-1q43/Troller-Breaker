@@ -133,7 +133,18 @@ test('CWS v1.0.0 launch kit documents, character limits, and bundled 128px icon 
   assert.ok(privacyHtml.includes('Troller Breaker'));
   assert.ok(privacyHtml.includes('v1.0.0'));
   assert.ok(privacyHtml.includes('Gemini Decision'));
-  assert.ok(fs.existsSync('docs/index.html'));
+
+  const indexHtml = fs.readFileSync('docs/index.html', 'utf8');
+  assert.ok(indexHtml.includes('不是为了审查，'));
+  assert.ok(indexHtml.includes('而是为了维护讨论'));
+  assert.ok(indexHtml.includes('Protect real discussions, not censor opinions.'));
+  assert.ok(indexHtml.includes('./privacy.html'));
+  assert.ok(indexHtml.includes('gemini-decision-2'));
+  assert.ok(indexHtml.includes('gemini-decision-1'));
+
+  const docsIcon = fs.readFileSync('docs/icon.png');
+  assert.equal(docsIcon.readUInt32BE(16), 128);
+  assert.equal(docsIcon.readUInt32BE(20), 128);
   assert.ok(fs.existsSync('docs/.nojekyll'));
 });
 

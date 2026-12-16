@@ -315,9 +315,9 @@ jobs:
     },
     {
       step: '02',
-      title: '通过 GitHub Pages 托管隐私政策页',
+      title: '开启 GitHub Pages 发布官网与隐私页',
       detail:
-        '仓库已内置 docs/privacy.html：推送代码后在 GitHub 仓库 Settings → Pages 选择 Branch: main、Folder: /docs，即可免费获得 HTTPS 隐私页地址（https://<用户名>.github.io/<仓库名>/privacy.html）。',
+        '仓库已内置 docs/index.html（中英文官网）与 docs/privacy.html（隐私政策页）：推送代码后在 GitHub 仓库 Settings → Pages 选择 Branch: main、Folder: /docs，即可免费获得官网与 HTTPS 隐私页地址（.../privacy.html）。',
     },
     {
       step: '03',

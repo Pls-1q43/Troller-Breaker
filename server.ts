@@ -319,6 +319,9 @@ async function startServer() {
     await sendExtensionZipResponse(res, req.body?.policy ?? req.body?.policyJson);
   });
 
+  // Serve the static GitHub Pages bilingual official website & privacy policy at /site
+  app.use('/site', express.static(path.resolve(__dirname, 'docs')));
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

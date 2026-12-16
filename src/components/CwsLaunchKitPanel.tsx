@@ -171,6 +171,16 @@ export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
               : '一键打包下载全部 CWS 首次提交材料 (.zip)'}
           </button>
           <a
+            href="/site/"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="preview-official-site"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            预览中英文官网
+            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+          </a>
+          <a
             href="https://chrome.google.com/webstore/devconsole"
             target="_blank"
             rel="noopener noreferrer"

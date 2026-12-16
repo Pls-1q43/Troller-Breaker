@@ -1,24 +1,1776 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Troller Breaker · 喷子杀手 — Privacy Policy</title>
-  <meta http-equiv="refresh" content="0; url=./privacy.html" />
-  <link rel="canonical" href="./privacy.html" />
+  <title>喷子杀手 · Troller Breaker — 开源 AI 评论区守护 Chrome 插件</title>
+  <meta
+    name="description"
+    content="喷子杀手（Troller Breaker）是一款面向创作者的开源 Manifest V3 Chrome 插件，支持微博自动删评、X 原生隐藏回复、即刻折叠免打扰。严格本地 BYOK，零开发者服务器。"
+  />
+  <meta property="og:title" content="喷子杀手 · Troller Breaker" />
+  <meta
+    property="og:description"
+    content="Weibo auto-delete, X Hide reply, Jike collapse & mute — open-source BYOK Chrome extension protecting real discussions."
+  />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
   <style>
+    :root {
+      color-scheme: light;
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-subtle: #f1f5f9;
+      --ink: #0f172a;
+      --ink-secondary: #334155;
+      --muted: #475569;
+      --subtle: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --accent: #d93829;
+      --accent-hover: #b92b1e;
+      --accent-soft: #fef2f2;
+      --ok: #047857;
+      --ok-soft: #ecfdf5;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --radius-sm: 8px;
+      --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+
     body {
       margin: 0;
-      padding: 48px 20px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
-      background: #f8fafc;
-      color: #0f172a;
-      text-align: center;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 16px;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
     }
-    a { color: #d93829; font-weight: 600; }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Top Bar — Strict 3-Zone Contract */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(248, 250, 252, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 32px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .brand img {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 28px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+
+    .nav-links a {
+      white-space: nowrap;
+      flex-shrink: 0;
+      padding: 6px 0;
+      border-bottom: 1px solid transparent;
+      transition: color 160ms var(--ease), border-color 160ms var(--ease);
+    }
+
+    .nav-links a:hover {
+      color: var(--ink);
+      border-bottom-color: var(--ink);
+    }
+
+    .topbar-cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 40px;
+      padding: 8px 18px;
+      border-radius: var(--radius-sm);
+      background: var(--ink);
+      color: #ffffff;
+      font-size: 13.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background 160ms var(--ease), transform 160ms var(--ease);
+    }
+
+    .topbar-cta:hover {
+      background: #1e293b;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 56px 0 68px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .hero-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 36px;
+    }
+
+    .meta-line {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--subtle);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .meta-sep {
+      color: var(--border-strong);
+      user-select: none;
+    }
+
+    .lang-switch {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      gap: 2px;
+    }
+
+    .lang-switch button {
+      min-height: 34px;
+      padding: 4px 12px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background 160ms var(--ease), color 160ms var(--ease);
+    }
+
+    .lang-switch button[aria-pressed="true"] {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+      gap: 48px;
+      align-items: stretch;
+    }
+
+    .hero-copy {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    h1 {
+      margin: 0 0 20px;
+      font-size: clamp(2.15rem, 3.8vw, 3.25rem);
+      font-weight: 800;
+      line-height: 1.15;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+      text-wrap: balance;
+    }
+
+    .hero-lead {
+      margin: 0 0 28px;
+      font-size: 17px;
+      line-height: 1.7;
+      color: var(--muted);
+      max-width: 54ch;
+    }
+
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 20px;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 46px;
+      padding: 12px 24px;
+      border-radius: var(--radius-sm);
+      border: none;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background 160ms var(--ease), transform 160ms var(--ease);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+    }
+
+    .text-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      text-decoration: underline;
+      text-decoration-color: var(--border-strong);
+      text-underline-offset: 5px;
+      transition: color 160ms var(--ease), text-decoration-color 160ms var(--ease);
+    }
+
+    .text-link:hover {
+      color: var(--accent);
+      text-decoration-color: var(--accent);
+    }
+
+    .hero-footnote {
+      margin-top: 28px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 0.9fr);
+      gap: 16px;
+    }
+
+    .stat-label {
+      font-size: 12.5px;
+      color: var(--subtle);
+      margin: 0 0 2px;
+    }
+
+    .stat-value {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Interactive Demo Card — Single-elevation surface with clean hairline dividers */
+    .demo-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 26px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .demo-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .demo-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .demo-sub {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--subtle);
+      font-family: var(--font-mono);
+    }
+
+    .demo-tabs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .demo-tab {
+      min-height: 40px;
+      padding: 8px 12px;
+      text-align: left;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: border-color 160ms var(--ease), color 160ms var(--ease), background 160ms var(--ease);
+    }
+
+    .demo-tab:hover {
+      border-color: var(--border-strong);
+      color: var(--ink);
+    }
+
+    .demo-tab[aria-selected="true"] {
+      border-color: var(--ink);
+      background: var(--ink);
+      color: #ffffff;
+    }
+
+    .demo-comment-box {
+      padding: 16px 0 0;
+      border-top: 1px solid var(--border);
+    }
+
+    .demo-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+      color: var(--subtle);
+      margin-bottom: 8px;
+    }
+
+    .demo-author {
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .demo-quote {
+      margin: 0 0 10px;
+      font-size: 15px;
+      line-height: 1.65;
+      color: var(--ink);
+    }
+
+    .demo-context {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--subtle);
+    }
+
+    .demo-result {
+      padding: 16px 0 0;
+      border-top: 1px solid var(--border);
+    }
+
+    .demo-result-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .demo-verdict {
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .demo-verdict.tone-danger { color: var(--accent); }
+    .demo-verdict.tone-warn { color: var(--warn); }
+    .demo-verdict.tone-ok { color: var(--ok); }
+
+    .demo-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .metric-k {
+      font-size: 12px;
+      color: var(--subtle);
+      margin: 0 0 2px;
+    }
+
+    .metric-v {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .bar-track {
+      height: 6px;
+      background: var(--surface-subtle);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 200ms var(--ease);
+    }
+
+    /* Sections */
+    section.block {
+      padding: 72px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    section.block.surface {
+      background: var(--surface);
+    }
+
+    .section-head {
+      max-width: 680px;
+      margin-bottom: 36px;
+    }
+
+    .section-num {
+      margin: 0 0 6px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    h2 {
+      margin: 0 0 10px;
+      font-size: clamp(1.65rem, 2.5vw, 2.15rem);
+      font-weight: 800;
+      line-height: 1.25;
+      letter-spacing: -0.025em;
+      color: var(--ink);
+      text-wrap: balance;
+    }
+
+    .section-desc {
+      margin: 0;
+      font-size: 15.5px;
+      color: var(--muted);
+    }
+
+    /* Asymmetric Bento Grid */
+    .bento {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+    }
+
+    .bento-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .span-2 {
+      grid-column: span 2;
+    }
+
+    .bento-card h3 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+
+    .bento-card p {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--muted);
+      line-height: 1.65;
+    }
+
+    .platform-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      margin-top: 4px;
+    }
+
+    .platform-table th,
+    .platform-table td {
+      text-align: left;
+      padding: 11px 12px 11px 0;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    .platform-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .platform-table th {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--subtle);
+    }
+
+    .platform-name {
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .platform-domain {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--subtle);
+      font-weight: 400;
+    }
+
+    .dim-list {
+      margin: 4px 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .dim-list li {
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-size: 14px;
+      color: var(--ink-secondary);
+    }
+
+    .dim-list li:first-child {
+      padding-top: 0;
+      border-top: none;
+    }
+
+    .dim-list strong {
+      display: block;
+      font-size: 14px;
+      color: var(--ink);
+      margin-bottom: 2px;
+    }
+
+    .guard-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px 24px;
+      margin-top: 4px;
+    }
+
+    .guard-item strong {
+      display: block;
+      font-size: 14.5px;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .guard-item span {
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    .mono-note {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      line-height: 1.55;
+    }
+
+    /* Install Section */
+    .install-tabs {
+      display: inline-flex;
+      padding: 4px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      gap: 4px;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+    }
+
+    .install-tab {
+      min-height: 40px;
+      padding: 8px 16px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background 160ms var(--ease), color 160ms var(--ease);
+    }
+
+    .install-tab[aria-selected="true"] {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+
+    .install-panel {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 28px;
+    }
+
+    .install-panel[hidden] {
+      display: none;
+    }
+
+    .steps-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+      margin-top: 22px;
+    }
+
+    .steps-grid.cols-4 {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    .step-item {
+      padding-top: 14px;
+      border-top: 1px solid var(--border-strong);
+    }
+
+    .step-idx {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    .step-item h4 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .step-item p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    .install-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .install-head h3 {
+      margin: 0 0 4px;
+      font-size: 18px;
+      font-weight: 700;
+    }
+
+    .install-head p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    .inline-code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--ink);
+    }
+
+    /* FAQ */
+    .faq-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    details.faq-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+    }
+
+    details.faq-item summary {
+      list-style: none;
+      cursor: pointer;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 28px;
+    }
+
+    details.faq-item summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.faq-item summary::after {
+      content: "+";
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 500;
+      color: var(--subtle);
+      flex-shrink: 0;
+    }
+
+    details.faq-item[open] summary::after {
+      content: "−";
+      color: var(--accent);
+    }
+
+    details.faq-item p {
+      margin: 12px 0 0;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.65;
+    }
+
+    /* Footer */
+    footer {
+      padding: 40px 0 48px;
+      background: var(--surface);
+      font-size: 13.5px;
+      color: var(--subtle);
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 20px;
+    }
+
+    .footer-links {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 20px;
+    }
+
+    .footer-links a {
+      color: var(--muted);
+      font-weight: 500;
+      transition: color 160ms var(--ease);
+    }
+
+    .footer-links a:hover {
+      color: var(--ink);
+      text-decoration: underline;
+    }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .hero-grid {
+        grid-template-columns: 1fr;
+        gap: 32px;
+      }
+      .bento {
+        grid-template-columns: 1fr;
+      }
+      .span-2 {
+        grid-column: span 1;
+      }
+      .steps-grid,
+      .steps-grid.cols-4 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .faq-list {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .nav-links {
+        display: none;
+      }
+      .topbar-inner {
+        height: 58px;
+        gap: 16px;
+      }
+      .container {
+        padding: 0 16px;
+      }
+      .hero {
+        padding: 36px 0 48px;
+      }
+      .hero-footnote {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .demo-tabs {
+        grid-template-columns: 1fr;
+      }
+      .demo-metrics {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .guard-grid {
+        grid-template-columns: 1fr;
+      }
+      .steps-grid,
+      .steps-grid.cols-4 {
+        grid-template-columns: 1fr;
+      }
+      section.block {
+        padding: 48px 0;
+      }
+      .install-panel {
+        padding: 20px;
+      }
+    }
   </style>
 </head>
 <body>
-  <p>Redirecting to <a href="./privacy.html">Troller Breaker Privacy Policy (隐私政策)</a>…</p>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand">
+        <img src="./icon.png" alt="Troller Breaker" width="28" height="28" />
+        <span data-i18n="brandName">喷子杀手</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#capabilities" data-i18n="navFeatures">核心能力</a>
+        <a href="#install" data-i18n="navInstall">安装指南</a>
+        <a href="#faq" data-i18n="navFaq">常见问题</a>
+        <a href="./privacy.html" data-i18n="navPrivacy">隐私政策</a>
+      </nav>
+
+      <a href="#install" class="topbar-cta" data-i18n="navCta">获取插件</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-toolbar">
+          <div class="meta-line">
+            <span data-i18n="metaType">Chrome 扩展</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>Manifest V3</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span data-i18n="metaLicense">MIT 开源</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>v1.0.0</span>
+          </div>
+
+          <div class="lang-switch" role="group" aria-label="Language switcher">
+            <button type="button" id="lang-zh" aria-pressed="true">简体中文</button>
+            <button type="button" id="lang-en" aria-pressed="false">English</button>
+          </div>
+        </div>
+
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <h1 data-i18n="heroTitle">不是为了审查，而是为了维护讨论。</h1>
+            <p class="hero-lead" data-i18n="heroLead">
+              喷子杀手（Troller Breaker）是一款本地运行的开源 Chrome 扩展，帮你自动过滤微博、X 与即刻评论区里的恶意挑刺、阴阳怪气和人身攻击，同时完整保留理性反驳与建设性观点。
+            </p>
+            <div class="hero-actions">
+              <a href="#install" class="btn-primary" data-i18n="heroPrimaryCta">安装 Chrome 插件</a>
+              <a href="./privacy.html" class="text-link" data-i18n="heroPrivacyLink">阅读隐私政策</a>
+              <a href="https://github.com" id="hero-github-link" class="text-link" rel="noopener noreferrer" data-i18n="heroSourceLink">查看源码</a>
+            </div>
+
+            <div class="hero-footnote">
+              <div>
+                <p class="stat-label" data-i18n="stat1Label">免费额度（单 Key）</p>
+                <p class="stat-value" data-i18n="stat1Value">20,000 次 / 天</p>
+              </div>
+              <div>
+                <p class="stat-label" data-i18n="stat2Label">数据架构</p>
+                <p class="stat-value" data-i18n="stat2Value">100% 本地 · 零服务器</p>
+              </div>
+              <div>
+                <p class="stat-label" data-i18n="stat3Label">支持平台</p>
+                <p class="stat-value" data-i18n="stat3Value">微博 · X · 即刻</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="demo-panel" aria-label="Interactive moderation preview">
+            <div class="demo-head">
+              <p class="demo-title" data-i18n="demoTitle">实时判定示例（点击切换）</p>
+              <p class="demo-sub">gemini-decision-2</p>
+            </div>
+
+            <div class="demo-tabs" role="tablist" aria-label="Sample comments">
+              <button type="button" class="demo-tab" role="tab" data-sample="0" aria-selected="true" data-i18n="sampleTab0">微博 · 讽刺挖苦</button>
+              <button type="button" class="demo-tab" role="tab" data-sample="1" aria-selected="false" data-i18n="sampleTab1">X · 攻击性反问</button>
+              <button type="button" class="demo-tab" role="tab" data-sample="2" aria-selected="false" data-i18n="sampleTab2">即刻 · 引战扣帽</button>
+              <button type="button" class="demo-tab" role="tab" data-sample="3" aria-selected="false" data-i18n="sampleTab3">X · 理性不同观点</button>
+            </div>
+
+            <div class="demo-comment-box">
+              <div class="demo-meta">
+                <span class="demo-author" id="demo-author">[微博] @懂王观察局</span>
+                <span id="demo-platform-tag">weibo.com</span>
+              </div>
+              <p class="demo-quote" id="demo-text"></p>
+              <p class="demo-context" id="demo-context"></p>
+            </div>
+
+            <div class="demo-result">
+              <div class="demo-result-top">
+                <span class="demo-verdict" id="demo-verdict"></span>
+                <span class="demo-sub" id="demo-category"></span>
+              </div>
+              <div class="bar-track" aria-hidden="true">
+                <div class="bar-fill" id="demo-bar" style="width: 91%; background: var(--accent);"></div>
+              </div>
+              <div class="demo-metrics">
+                <div>
+                  <p class="metric-k" data-i18n="metricProb">不友善概率</p>
+                  <p class="metric-v" id="demo-prob">91%</p>
+                </div>
+                <div>
+                  <p class="metric-k" data-i18n="metricHostility">敌意等级</p>
+                  <p class="metric-v" id="demo-hostility">2.4 / 3.0</p>
+                </div>
+                <div>
+                  <p class="metric-k" data-i18n="metricAction">执行动作</p>
+                  <p class="metric-v" id="demo-action">自动删评</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="capabilities">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-num">01</p>
+          <h2 data-i18n="capTitle">把该做的做透，不打扰正常讨论</h2>
+          <p class="section-desc" data-i18n="capDesc">
+            每个平台独立开关与模式，所有敏感凭证只留存在你的浏览器本地。
+          </p>
+        </div>
+
+        <div class="bento">
+          <article class="bento-card span-2">
+            <h3 data-i18n="bento1Title">三平台原生治理动作</h3>
+            <p data-i18n="bento1Desc">
+              每个平台均可独立配置为「清理模式」或「标记模式（仅标记、不自动执行）」，并自动将你已登录的本人账号加入白名单。
+            </p>
+            <table class="platform-table">
+              <thead>
+                <tr>
+                  <th data-i18n="tblPlatform">平台</th>
+                  <th data-i18n="tblAction">自动处理动作</th>
+                  <th data-i18n="tblMode">策略控制</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>
+                    <span class="platform-name" data-i18n="pWeibo">微博</span>
+                    <span class="platform-domain">weibo.com</span>
+                  </td>
+                  <td data-i18n="pWeiboAct">调用官方接口自动删除评论</td>
+                  <td data-i18n="pWeiboMode">独立开关 · 清理 / 标记模式</td>
+                </tr>
+                <tr>
+                  <td>
+                    <span class="platform-name">X (Twitter)</span>
+                    <span class="platform-domain">x.com</span>
+                  </td>
+                  <td data-i18n="pXAct">调用原生 Hide reply 隐藏回复</td>
+                  <td data-i18n="pXMode">独立开关 · 清理 / 标记模式</td>
+                </tr>
+                <tr>
+                  <td>
+                    <span class="platform-name" data-i18n="pJike">即刻</span>
+                    <span class="platform-domain">web.okjike.com</span>
+                  </td>
+                  <td data-i18n="pJikeAct">折叠评论并设为不再通知</td>
+                  <td data-i18n="pJikeMode">独立开关 · 清理 / 标记模式</td>
+                </tr>
+              </tbody>
+            </table>
+          </article>
+
+          <article class="bento-card">
+            <h3 data-i18n="bento2Title">五维度校准识别</h3>
+            <p data-i18n="bento2Desc">
+              不是粗暴关键词屏蔽，而是结合原帖上下文区分正常质疑与恶意情绪垃圾：
+            </p>
+            <ul class="dim-list">
+              <li>
+                <strong data-i18n="dim1T">吹毛求疵 / 挑刺</strong>
+                <span data-i18n="dim1D">专抓细枝末节无理抬杠</span>
+              </li>
+              <li>
+                <strong data-i18n="dim2T">恶意反问 / 阴阳怪气</strong>
+                <span data-i18n="dim2D">质疑动机、攻击性反问</span>
+              </li>
+              <li>
+                <strong data-i18n="dim3T">挑衅 / 引战</strong>
+                <span data-i18n="dim3D">刻意激怒、拉踩带节奏</span>
+              </li>
+              <li>
+                <strong data-i18n="dim4T">辱骂 / 人身攻击 · 讽刺挖苦</strong>
+                <span data-i18n="dim4D">直接贬损与冷嘲热讽</span>
+              </li>
+            </ul>
+          </article>
+
+          <article class="bento-card">
+            <h3 data-i18n="bento3Title">严格 BYOK · 单 Key 每日 2 万次</h3>
+            <p data-i18n="bento3Desc">
+              默认推荐 Google Gemini Decision：优先调用 Decision 2，限额满后自动降级至 Decision 1。Google 免费层级为两者各提供每日 1 万次调用额度，单 Key 即可满足每日 2 万条评论检查。
+            </p>
+            <div class="mono-note" data-i18n="bento3Mono">
+              gemini-decision-2 → gemini-decision-1<br />
+              OpenAI Decisions API · TypeSafe Jev · Custom Base URL
+            </div>
+          </article>
+
+          <article class="bento-card span-2">
+            <h3 data-i18n="bento4Title">零开发者服务器与防误伤机制</h3>
+            <p data-i18n="bento4Desc">
+              所有 API Key、白名单与处理记录仅保存在你本机的 Chrome 存储中，不经过任何第三方中转服务器。
+            </p>
+            <div class="guard-grid">
+              <div class="guard-item">
+                <strong data-i18n="g1T">潜在喷子列表</strong>
+                <span data-i18n="g1D">自动汇总恶意评论超过 3 次的高频账号，支持一键加白名单或导出 CSV。</span>
+              </div>
+              <div class="guard-item">
+                <strong data-i18n="g2T">友善评论二次确认</strong>
+                <span data-i18n="g2D">批量操作只要包含低敌意友善评论，强制弹出二次确认，防止误删。</span>
+              </div>
+              <div class="guard-item">
+                <strong data-i18n="g3T">分批限流执行</strong>
+                <span data-i18n="g3D">大批量处理自动按 10 条/批间隔执行，降低平台风控触发风险。</span>
+              </div>
+              <div class="guard-item">
+                <strong data-i18n="g4T">自动脱敏调试日志</strong>
+                <span data-i18n="g4D">调试模式默认关闭，开启导出前自动抹除所有 API Key、Cookie 与 Token。</span>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="block surface" id="install">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-num">02</p>
+          <h2 data-i18n="instTitle">安装与上手，一分钟完成</h2>
+          <p class="section-desc" data-i18n="instDesc">
+            支持通过 Chrome 应用商店安装，也可直接下载 GitHub Releases 开源压缩包离线加载。
+          </p>
+        </div>
+
+        <div class="install-tabs" role="tablist" aria-label="Install methods">
+          <button type="button" class="install-tab" role="tab" id="tab-unpacked" aria-selected="true" data-i18n="tabUnpacked">
+            GitHub Releases 离线安装（推荐）
+          </button>
+          <button type="button" class="install-tab" role="tab" id="tab-cws" aria-selected="false" data-i18n="tabCws">
+            Chrome Web Store / 首次配置
+          </button>
+        </div>
+
+        <div class="install-panel" id="panel-unpacked" role="tabpanel" aria-labelledby="tab-unpacked">
+          <div class="install-head">
+            <div>
+              <h3 data-i18n="unpackedTitle">非商店模式：4 步加载开源插件</h3>
+              <p data-i18n="unpackedSub">无需开发环境，直接解压即可在 Chrome / Edge / Arc 中使用。</p>
+            </div>
+            <a href="https://github.com" id="releases-download-link" class="btn-primary" rel="noopener noreferrer" data-i18n="unpackedCta">
+              前往 GitHub Releases 下载 ZIP
+            </a>
+          </div>
+
+          <div class="steps-grid cols-4">
+            <div class="step-item">
+              <div class="step-idx">01</div>
+              <h4 data-i18n="uStep1T">下载并解压 ZIP</h4>
+              <p data-i18n="uStep1D">在 Releases 下载 troller-breaker-chrome-ext.zip，解压到一个固定目录（后续勿移动该目录）。</p>
+            </div>
+            <div class="step-item">
+              <div class="step-idx">02</div>
+              <h4 data-i18n="uStep2T">打开扩展管理页</h4>
+              <p data-i18n="uStep2D">在 Chrome 地址栏输入 <span class="inline-code">chrome://extensions</span>，开启右上角「开发者模式」。</p>
+            </div>
+            <div class="step-item">
+              <div class="step-idx">03</div>
+              <h4 data-i18n="uStep3T">加载已解压扩展</h4>
+              <p data-i18n="uStep3D">点击左上角「加载已解压的扩展程序」，选中包含 <span class="inline-code">manifest.json</span> 的文件夹。</p>
+            </div>
+            <div class="step-item">
+              <div class="step-idx">04</div>
+              <h4 data-i18n="uStep4T">填入 API Key</h4>
+              <p data-i18n="uStep4D">在自动弹出的引导页粘贴 Google AI Studio 密钥并选择平台，即可开始守护评论区。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="install-panel" id="panel-cws" role="tabpanel" aria-labelledby="tab-cws" hidden>
+          <div class="install-head">
+            <div>
+              <h3 data-i18n="cwsTitle">首次配置建议：先观察，再开启自动清理</h3>
+              <p data-i18n="cwsSub">使用 Google 账号即可免费在 Google AI Studio 创建 Gemini Decision API Key。</p>
+            </div>
+            <a href="https://aistudio.google.com/app/api-keys" class="btn-primary" rel="noopener noreferrer" data-i18n="cwsKeyCta">
+              获取免费 Gemini API Key
+            </a>
+          </div>
+
+          <div class="steps-grid">
+            <div class="step-item">
+              <div class="step-idx">01</div>
+              <h4 data-i18n="cStep1T">选择守护平台与模式</h4>
+              <p data-i18n="cStep1D">勾选微博、X 或即刻。建议先开启「标记模式」观察 1–2 轮判定结果，确认符合口味再切至「清理模式」。</p>
+            </div>
+            <div class="step-item">
+              <div class="step-idx">02</div>
+              <h4 data-i18n="cStep2T">配置本地 BYOK 模型</h4>
+              <p data-i18n="cStep2D">粘贴 Gemini API Key 即可享受 Decision 2 → Decision 1 自动降级（免费每日 2 万次）；也支持 OpenAI、Jev 或自定义代理。</p>
+            </div>
+            <div class="step-item">
+              <div class="step-idx">03</div>
+              <h4 data-i18n="cStep3T">保持浏览器登录状态</h4>
+              <p data-i18n="cStep3D">在同一 Chrome 浏览器中正常登录对应平台，扩展将按设定间隔自动静默巡检新评论。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-num">03</p>
+          <h2 data-i18n="faqTitle">常见问题</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary data-i18n="faq1Q">会误删正常反对意见或理性批评吗？</summary>
+            <p data-i18n="faq1A">
+              不会一刀切。模型结合原帖上下文独立评估敌意与语气，理性反驳、观点分歧与善意建议会被保留；你也可以先用「标记模式」复核，并随时调整不友善阈值或加入白名单。
+            </p>
+          </details>
+
+          <details class="faq-item" open>
+            <summary data-i18n="faq2Q">我的 API Key 和账号 Cookie 安全吗？</summary>
+            <p data-i18n="faq2A">
+              完全在本地运行。开发者不运营任何后端服务器，API Key 仅保存在 chrome.storage.local 中，只直连你选定的 AI 接口；平台会话 Cookie 绝不会被发送至任何第三方域名。
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary data-i18n="faq3Q">AI 调用需要花钱吗？</summary>
+            <p data-i18n="faq3A">
+              默认推荐 Google Gemini Decision。目前 Google 免费层级为 Decision 2 与 Decision 1 每个 Key 每日各提供 1 万次调用额度，插件会自动降级衔接，单 Key 免费即可覆盖每日 2 万条评论检查。
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary data-i18n="faq4Q">为什么 X 和即刻不是直接删除评论？</summary>
+            <p data-i18n="faq4A">
+              各平台权限机制不同：微博允许原博作者直接删评，X 仅提供原生「隐藏回复（Hide reply）」，即刻则提供折叠评论与不再通知。喷子杀手会为每个平台调用最贴合原生的治理接口。
+            </p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong data-i18n="footerBrand">喷子杀手 · Troller Breaker</strong>
+        <span class="meta-sep" aria-hidden="true"> · </span>
+        <span>v1.0.0</span>
+        <span class="meta-sep" aria-hidden="true"> · </span>
+        <span>MIT License</span>
+        <span class="meta-sep" aria-hidden="true"> · </span>
+        <span data-i18n="footerAuthor">作者 @评论尸</span>
+      </div>
+
+      <div class="footer-links">
+        <a href="./privacy.html" data-i18n="footerPrivacy">隐私政策</a>
+        <a href="https://github.com" id="footer-github-link" rel="noopener noreferrer">GitHub</a>
+        <a href="https://1q43.blog" rel="noopener noreferrer">1q43.blog</a>
+        <a href="https://x.com/JeffreyCalm" rel="noopener noreferrer">X (@JeffreyCalm)</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const COPY = {
+        zh: {
+          pageTitle: '喷子杀手 · Troller Breaker — 开源 AI 评论区守护 Chrome 插件',
+          brandName: '喷子杀手',
+          navFeatures: '核心能力',
+          navInstall: '安装指南',
+          navFaq: '常见问题',
+          navPrivacy: '隐私政策',
+          navCta: '获取插件',
+          metaType: 'Chrome 扩展',
+          metaLicense: 'MIT 开源',
+          heroTitle: '不是为了审查，\n而是为了维护讨论。',
+          heroLead:
+            '喷子杀手（Troller Breaker）是一款本地运行的开源 Chrome 扩展，帮你自动过滤微博、X 与即刻评论区里的恶意挑刺、阴阳怪气和人身攻击，同时完整保留理性反驳与建设性观点。',
+          heroPrimaryCta: '安装 Chrome 插件',
+          heroPrivacyLink: '阅读隐私政策',
+          heroSourceLink: '查看源码',
+          stat1Label: '免费额度（单 Key）',
+          stat1Value: '20,000 次 / 天',
+          stat2Label: '数据架构',
+          stat2Value: '100% 本地 · 零服务器',
+          stat3Label: '支持平台',
+          stat3Value: '微博 · X · 即刻',
+          demoTitle: '实时判定示例（点击切换）',
+          sampleTab0: '微博 · 讽刺挖苦',
+          sampleTab1: 'X · 攻击性反问',
+          sampleTab2: '即刻 · 引战扣帽',
+          sampleTab3: 'X · 理性不同观点',
+          metricProb: '不友善概率',
+          metricHostility: '敌意等级',
+          metricAction: '执行动作',
+          capTitle: '把该做的做透，不打扰正常讨论',
+          capDesc: '每个平台独立开关与模式，所有敏感凭证只留存在你的浏览器本地。',
+          bento1Title: '三平台原生治理动作',
+          bento1Desc:
+            '每个平台均可独立配置为「清理模式」或「标记模式（仅标记、不自动执行）」，并自动将你已登录的本人账号加入白名单。',
+          tblPlatform: '平台',
+          tblAction: '自动处理动作',
+          tblMode: '策略控制',
+          pWeibo: '微博',
+          pWeiboAct: '调用官方接口自动删除评论',
+          pWeiboMode: '独立开关 · 清理 / 标记模式',
+          pXAct: '调用原生 Hide reply 隐藏回复',
+          pXMode: '独立开关 · 清理 / 标记模式',
+          pJike: '即刻',
+          pJikeAct: '折叠评论并设为不再通知',
+          pJikeMode: '独立开关 · 清理 / 标记模式',
+          bento2Title: '五维度校准识别',
+          bento2Desc: '不是粗暴关键词屏蔽，而是结合原帖上下文区分正常质疑与恶意情绪垃圾：',
+          dim1T: '吹毛求疵 / 挑刺',
+          dim1D: '专抓细枝末节无理抬杠',
+          dim2T: '恶意反问 / 阴阳怪气',
+          dim2D: '质疑动机、攻击性反问',
+          dim3T: '挑衅 / 引战',
+          dim3D: '刻意激怒、拉踩带节奏',
+          dim4T: '辱骂 / 人身攻击 · 讽刺挖苦',
+          dim4D: '直接贬损与冷嘲热讽',
+          bento3Title: '严格 BYOK · 单 Key 每日 2 万次',
+          bento3Desc:
+            '默认推荐 Google Gemini Decision：优先调用 Decision 2，限额满后自动降级至 Decision 1。Google 免费层级为两者各提供每日 1 万次调用额度，单 Key 即可满足每日 2 万条评论检查。',
+          bento3Mono: 'gemini-decision-2 → gemini-decision-1\nOpenAI Decisions API · TypeSafe Jev · Custom Base URL',
+          bento4Title: '零开发者服务器与防误伤机制',
+          bento4Desc: '所有 API Key、白名单与处理记录仅保存在你本机的 Chrome 存储中，不经过任何第三方中转服务器。',
+          g1T: '潜在喷子列表',
+          g1D: '自动汇总恶意评论超过 3 次的高频账号，支持一键加白名单或导出 CSV。',
+          g2T: '友善评论二次确认',
+          g2D: '批量操作只要包含低敌意友善评论，强制弹出二次确认，防止误删。',
+          g3T: '分批限流执行',
+          g3D: '大批量处理自动按 10 条/批间隔执行，降低平台风控触发风险。',
+          g4T: '自动脱敏调试日志',
+          g4D: '调试模式默认关闭，开启导出前自动抹除所有 API Key、Cookie 与 Token。',
+          instTitle: '安装与上手，一分钟完成',
+          instDesc: '支持通过 Chrome 应用商店安装，也可直接下载 GitHub Releases 开源压缩包离线加载。',
+          tabUnpacked: 'GitHub Releases 离线安装（推荐）',
+          tabCws: 'Chrome Web Store / 首次配置',
+          unpackedTitle: '非商店模式：4 步加载开源插件',
+          unpackedSub: '无需开发环境，直接解压即可在 Chrome / Edge / Arc 中使用。',
+          unpackedCta: '前往 GitHub Releases 下载 ZIP',
+          uStep1T: '下载并解压 ZIP',
+          uStep1D: '在 Releases 下载 troller-breaker-chrome-ext.zip，解压到一个固定目录（后续勿移动该目录）。',
+          uStep2T: '打开扩展管理页',
+          uStep2D: '在 Chrome 地址栏输入 chrome://extensions，开启右上角「开发者模式」。',
+          uStep3T: '加载已解压扩展',
+          uStep3D: '点击左上角「加载已解压的扩展程序」，选中包含 manifest.json 的文件夹。',
+          uStep4T: '填入 API Key',
+          uStep4D: '在自动弹出的引导页粘贴 Google AI Studio 密钥并选择平台，即可开始守护评论区。',
+          cwsTitle: '首次配置建议：先观察，再开启自动清理',
+          cwsSub: '使用 Google 账号即可免费在 Google AI Studio 创建 Gemini Decision API Key。',
+          cwsKeyCta: '获取免费 Gemini API Key',
+          cStep1T: '选择守护平台与模式',
+          cStep1D: '勾选微博、X 或即刻。建议先开启「标记模式」观察 1–2 轮判定结果，确认符合口味再切至「清理模式」。',
+          cStep2T: '配置本地 BYOK 模型',
+          cStep2D: '粘贴 Gemini API Key 即可享受 Decision 2 → Decision 1 自动降级（免费每日 2 万次）；也支持 OpenAI、Jev 或自定义代理。',
+          cStep3T: '保持浏览器登录状态',
+          cStep3D: '在同一 Chrome 浏览器中正常登录对应平台，扩展将按设定间隔自动静默巡检新评论。',
+          faqTitle: '常见问题',
+          faq1Q: '会误删正常反对意见或理性批评吗？',
+          faq1A:
+            '不会一刀切。模型结合原帖上下文独立评估敌意与语气，理性反驳、观点分歧与善意建议会被保留；你也可以先用「标记模式」复核，并随时调整不友善阈值或加入白名单。',
+          faq2Q: '我的 API Key 和账号 Cookie 安全吗？',
+          faq2A:
+            '完全在本地运行。开发者不运营任何后端服务器，API Key 仅保存在 chrome.storage.local 中，只直连你选定的 AI 接口；平台会话 Cookie 绝不会被发送至任何第三方域名。',
+          faq3Q: 'AI 调用需要花钱吗？',
+          faq3A:
+            '默认推荐 Google Gemini Decision。目前 Google 免费层级为 Decision 2 与 Decision 1 每个 Key 每日各提供 1 万次调用额度，插件会自动降级衔接，单 Key 免费即可覆盖每日 2 万条评论检查。',
+          faq4Q: '为什么 X 和即刻不是直接删除评论？',
+          faq4A:
+            '各平台权限机制不同：微博允许原博作者直接删评，X 仅提供原生「隐藏回复（Hide reply）」，即刻则提供折叠评论与不再通知。喷子杀手会为每个平台调用最贴合原生的治理接口。',
+          footerBrand: '喷子杀手 · Troller Breaker',
+          footerAuthor: '作者 @评论尸',
+          footerPrivacy: '隐私政策',
+        },
+        en: {
+          pageTitle: 'Troller Breaker — Open-Source AI Comment Moderator for Chrome',
+          brandName: 'Troller Breaker',
+          navFeatures: 'Features',
+          navInstall: 'Install',
+          navFaq: 'FAQ',
+          navPrivacy: 'Privacy',
+          navCta: 'Get Extension',
+          metaType: 'Chrome Extension',
+          metaLicense: 'MIT Open Source',
+          heroTitle: 'Protect real discussions, not censor opinions.',
+          heroLead:
+            'Troller Breaker is a local-only, open-source Chrome extension that filters sarcasm, nitpicking, and hostile replies on Weibo, X (Twitter), and Jike—while keeping respectful disagreement intact.',
+          heroPrimaryCta: 'Install Extension',
+          heroPrivacyLink: 'Privacy Policy',
+          heroSourceLink: 'Source Code',
+          stat1Label: 'Free tier per key',
+          stat1Value: '20,000 checks / day',
+          stat2Label: 'Architecture',
+          stat2Value: 'Local-Only · Zero Servers',
+          stat3Label: 'Platforms',
+          stat3Value: 'Weibo · X · Jike',
+          demoTitle: 'Live Scoring Preview (Click to switch)',
+          sampleTab0: 'Weibo · Sarcasm',
+          sampleTab1: 'X · Hostile Rhetoric',
+          sampleTab2: 'Jike · Provocation',
+          sampleTab3: 'X · Constructive Debate',
+          metricProb: 'Unfriendly',
+          metricHostility: 'Hostility',
+          metricAction: 'Platform Action',
+          capTitle: 'Built for signal, never heavy-handed censorship',
+          capDesc:
+            'Independent toggles and modes per platform, with every credential kept strictly inside your local browser.',
+          bento1Title: 'Native Moderation Across Three Platforms',
+          bento1Desc:
+            'Configure each platform independently in Auto-Clean or Flag Only mode, with automatic self-account whitelisting.',
+          tblPlatform: 'Platform',
+          tblAction: 'Moderation Action',
+          tblMode: 'Policy Control',
+          pWeibo: 'Weibo',
+          pWeiboAct: 'Auto-delete unfriendly comments',
+          pWeiboMode: 'Per-platform · Auto-Clean / Flag Only',
+          pXAct: 'Native Hide reply moderation',
+          pXMode: 'Per-platform · Auto-Clean / Flag Only',
+          pJike: 'Jike',
+          pJikeAct: 'Collapse comment & mute notifications',
+          pJikeMode: 'Per-platform · Auto-Clean / Flag Only',
+          bento2Title: '5-Dimension Calibrated Scoring',
+          bento2Desc:
+            'Evaluates tone with parent-post context instead of crude keyword blocks:',
+          dim1T: 'Nitpicking',
+          dim1D: 'Bad-faith fault-finding over trivial details',
+          dim2T: 'Hostile Rhetoric',
+          dim2D: 'Passive-aggressive questions & motive attacks',
+          dim3T: 'Provocation',
+          dim3D: 'Deliberate baiting & flame-war instigation',
+          dim4T: 'Insults & Sarcasm',
+          dim4D: 'Personal attacks, mockery, and condescension',
+          bento3Title: 'Strict BYOK · 20,000 Free Checks/Day',
+          bento3Desc:
+            'Recommended Google Gemini Decision prioritizes Decision 2 and automatically falls back to Decision 1 when quota is full. Google’s free tier provides 10,000 calls/day for each—20,000 checks/day with a single key.',
+          bento3Mono: 'gemini-decision-2 → gemini-decision-1\nOpenAI Decisions API · TypeSafe Jev · Custom Base URL',
+          bento4Title: 'Zero Developer Servers & Built-In Safeguards',
+          bento4Desc:
+            'Your API keys, whitelists, and moderation logs stay exclusively in chrome.storage.local—zero proxy servers, zero telemetry.',
+          g1T: 'Repeat Offenders',
+          g1D: 'Aggregates accounts with > 3 hostile replies for one-click whitelisting or CSV export.',
+          g2T: 'Friendly-Reply Confirmation',
+          g2D: 'Forces a confirmation prompt whenever a bulk action includes any friendly comment.',
+          g3T: 'Chunked Rate-Safe Batches',
+          g3D: 'Processes bulk cleanups in paced batches of 10 to respect platform rate limits.',
+          g4T: 'Redacted Debug Logs',
+          g4D: 'Opt-in diagnostic logs strip all API keys, cookies, and tokens before export.',
+          instTitle: 'Up and running in one minute',
+          instDesc:
+            'Load the open-source ZIP from GitHub Releases directly, or follow the quick setup after installing from Chrome Web Store.',
+          tabUnpacked: 'GitHub Releases (Load Unpacked)',
+          tabCws: 'Chrome Web Store & First Setup',
+          unpackedTitle: 'Load Unpacked in 4 Steps',
+          unpackedSub: 'No Node.js or build tools required—works in Chrome, Edge, Brave, and Arc.',
+          unpackedCta: 'Download ZIP on GitHub Releases',
+          uStep1T: 'Download & Unzip',
+          uStep1D: 'Grab troller-breaker-chrome-ext.zip from Releases and extract it into a permanent local folder.',
+          uStep2T: 'Open Extensions Page',
+          uStep2D: 'Visit chrome://extensions in Chrome and toggle Developer mode ON (top right).',
+          uStep3T: 'Load Unpacked',
+          uStep3D: 'Click Load unpacked (top left) and select the extracted folder containing manifest.json.',
+          uStep4T: 'Paste Your API Key',
+          uStep4D: 'Complete the onboarding wizard with a free Google AI Studio key and pick your platforms.',
+          cwsTitle: 'Recommended First Run: Start in Flag Only Mode',
+          cwsSub: 'Any Google account can create a free Gemini Decision API key in Google AI Studio.',
+          cwsKeyCta: 'Get Free Gemini API Key',
+          cStep1T: 'Pick Platforms & Mode',
+          cStep1D: 'Enable Weibo, X, or Jike. Run 1–2 rounds in Flag Only mode first, then switch to Auto-Clean whenever ready.',
+          cStep2T: 'Configure Local BYOK',
+          cStep2D: 'Paste your Gemini key for Decision 2 → Decision 1 auto-fallback (20k free checks/day), or use OpenAI, Jev, or a custom Base URL.',
+          cStep3T: 'Stay Signed In',
+          cStep3D: 'Keep your normal browser sessions logged into Weibo, X, or Jike so background checks run quietly on schedule.',
+          faqTitle: 'Frequently Asked Questions',
+          faq1Q: 'Will it remove respectful disagreements or honest critique?',
+          faq1A:
+            'No. Calibrated scoring evaluates hostility in context of your original post so constructive counterpoints stay untouched. You can also run Flag Only mode, tune thresholds, or whitelist anyone.',
+          faq2Q: 'Are my API keys or session cookies ever sent to your servers?',
+          faq2A:
+            'Never. There are no developer servers. Keys stay in chrome.storage.local and connect straight to your chosen AI provider; platform cookies never leave their respective official domains.',
+          faq3Q: 'How much does the AI scoring cost?',
+          faq3A:
+            'With the default Google Gemini Decision provider, Google’s free tier gives 10,000 calls/day for Decision 2 and 10,000/day for Decision 1—20,000 free comment checks per day on one key with automatic fallback.',
+          faq4Q: 'Why does X hide replies and Jike collapse instead of deleting?',
+          faq4A:
+            'Each platform exposes a different author moderation primitive: Weibo supports deleting comments, X provides native Hide reply, and Jike provides collapse & mute. Troller Breaker uses the native action on each platform.',
+          footerBrand: 'Troller Breaker',
+          footerAuthor: 'Built by @JeffreyCalm',
+          footerPrivacy: 'Privacy Policy',
+        },
+      };
+
+      const SAMPLES = [
+        {
+          zh: {
+            author: '[微博] @懂王观察局',
+            domain: 'weibo.com',
+            text: '就这水平也好意思发长文科普？连基础概念都没搞明白就在这误人子弟，笑死人了。',
+            context: '原帖：分享一份自己整理的前端性能优化排查笔记，希望对大家日常项目有帮助。',
+            verdict: '判定：不友善 · 触发自动删评',
+            category: '讽刺 / 嘲笑挖苦',
+            prob: '94%',
+            pct: 94,
+            hostility: '2.6 / 3.0',
+            action: '自动删评',
+            tone: 'danger',
+          },
+          en: {
+            author: '[Weibo] @troll_account_b',
+            domain: 'weibo.com',
+            text: 'With quality this terrible, why even bother writing a guide? Embarrassing to read.',
+            context: 'Post: Sharing our 2026 frontend performance troubleshooting notes for everyday React apps.',
+            verdict: 'Unfriendly · Auto-Delete Triggered',
+            category: 'Sarcasm & Mockery',
+            prob: '94%',
+            pct: 94,
+            hostility: '2.6 / 3.0',
+            action: 'Delete',
+            tone: 'danger',
+          },
+        },
+        {
+          zh: {
+            author: '[X] @snarky_dev_99',
+            domain: 'x.com',
+            text: '自己网站卡得像 2005 年，还有脸出来写性能优化长文？真测过还是纯蹭流量？',
+            context: '原帖：刚发布了一份 React 单页应用首屏加载优化清单。',
+            verdict: '判定：不友善 · 触发原生隐藏',
+            category: '恶意反问 / 阴阳怪气',
+            prob: '91%',
+            pct: 91,
+            hostility: '2.4 / 3.0',
+            action: 'Hide reply',
+            tone: 'danger',
+          },
+          en: {
+            author: '[X] @snarky_dev_99',
+            domain: 'x.com',
+            text: 'Imagine writing a whole thread about web perf when your own site lags like 2005. Just farming engagement?',
+            context: 'Post: Just published our 2026 frontend performance checklist for React SPAs.',
+            verdict: 'Unfriendly · Native Hide Reply',
+            category: 'Hostile Rhetoric',
+            prob: '91%',
+            pct: 91,
+            hostility: '2.4 / 3.0',
+            action: 'Hide reply',
+            tone: 'danger',
+          },
+        },
+        {
+          zh: {
+            author: '[即刻] @匿名杠精即友',
+            domain: 'web.okjike.com',
+            text: '真服了，这种小学生都知道的常识还当干货发圈子？为了蹭精选脸都不要了吧。',
+            context: '原帖：独立开发三个月复盘：从 0 到前 100 位付费用户踩过的 4 个坑。',
+            verdict: '判定：不友善 · 折叠并免打扰',
+            category: '挑衅 / 引战',
+            prob: '86%',
+            pct: 86,
+            hostility: '2.1 / 3.0',
+            action: '折叠+免打扰',
+            tone: 'warn',
+          },
+          en: {
+            author: '[Jike] @bait_commenter_c',
+            domain: 'web.okjike.com',
+            text: 'How much did they pay you to hype this basic stuff? Everyone can see right through it.',
+            context: 'Post: 3-month indie dev retrospective: 4 lessons from 0 to our first 100 paying users.',
+            verdict: 'Unfriendly · Collapsed & Muted',
+            category: 'Provocation',
+            prob: '86%',
+            pct: 86,
+            hostility: '2.1 / 3.0',
+            action: 'Collapse & Mute',
+            tone: 'warn',
+          },
+        },
+        {
+          zh: {
+            author: '[X] @thoughtful_dev_d',
+            domain: 'x.com',
+            text: '不太认同第 3 点结论——样本里移动端占比偏高，可能拉偏了基准测试，建议补一组对照组数据。',
+            context: '原帖：刚发布了一份 React 单页应用首屏加载优化清单。',
+            verdict: '判定：友善讨论 · 自动保留',
+            category: '建设性不同观点',
+            prob: '6%',
+            pct: 6,
+            hostility: '0.1 / 3.0',
+            action: '保留评论',
+            tone: 'ok',
+          },
+          en: {
+            author: '[X] @thoughtful_dev_d',
+            domain: 'x.com',
+            text: 'I disagree with point #3 — mobile sample bias may skew the benchmark. Adding a control group would make it stronger.',
+            context: 'Post: Just published our 2026 frontend performance checklist for React SPAs.',
+            verdict: 'Constructive Debate · Preserved',
+            category: 'Respectful Disagreement',
+            prob: '6%',
+            pct: 6,
+            hostility: '0.1 / 3.0',
+            action: 'Kept',
+            tone: 'ok',
+          },
+        },
+      ];
+
+      let currentLang = 'zh';
+      let activeSample = 0;
+
+      function detectInitialLang() {
+        const params = new URLSearchParams(window.location.search);
+        const q = params.get('lang');
+        if (q === 'en' || q === 'zh') return q;
+        try {
+          const saved = localStorage.getItem('tb_site_lang');
+          if (saved === 'en' || saved === 'zh') return saved;
+        } catch {}
+        const nav = (navigator.language || '').toLowerCase();
+        return nav.startsWith('zh') ? 'zh' : 'en';
+      }
+
+      function resolveGitHubLinks() {
+        const host = window.location.hostname || '';
+        if (host.endsWith('.github.io')) {
+          const owner = host.slice(0, -'.github.io'.length);
+          const segments = window.location.pathname.split('/').filter(Boolean);
+          const repo = segments[0] || '';
+          const repoUrl = repo
+            ? 'https://github.com/' + owner + '/' + repo
+            : 'https://github.com/' + owner;
+          const releasesUrl = repo ? repoUrl + '/releases' : repoUrl;
+          ['hero-github-link', 'footer-github-link'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.setAttribute('href', repoUrl);
+          });
+          const rel = document.getElementById('releases-download-link');
+          if (rel) rel.setAttribute('href', releasesUrl);
+        }
+      }
+
+      function renderSample() {
+        const s = SAMPLES[activeSample][currentLang];
+        document.getElementById('demo-author').textContent = s.author;
+        document.getElementById('demo-platform-tag').textContent = s.domain;
+        document.getElementById('demo-text').textContent = s.text;
+        document.getElementById('demo-context').textContent = s.context;
+
+        const verdictEl = document.getElementById('demo-verdict');
+        verdictEl.textContent = s.verdict;
+        verdictEl.className = 'demo-verdict tone-' + s.tone;
+
+        document.getElementById('demo-category').textContent = s.category;
+        document.getElementById('demo-prob').textContent = s.prob;
+        document.getElementById('demo-hostility').textContent = s.hostility;
+        document.getElementById('demo-action').textContent = s.action;
+
+        const barEl = document.getElementById('demo-bar');
+        barEl.style.width = Math.max(6, s.pct) + '%';
+        barEl.style.background =
+          s.tone === 'ok' ? 'var(--ok)' : s.tone === 'warn' ? 'var(--warn)' : 'var(--accent)';
+
+        document.querySelectorAll('.demo-tab').forEach((btn) => {
+          btn.setAttribute('aria-selected', String(Number(btn.dataset.sample) === activeSample));
+        });
+      }
+
+      function applyLang(lang) {
+        currentLang = lang === 'en' ? 'en' : 'zh';
+        const dict = COPY[currentLang];
+        document.documentElement.lang = currentLang === 'en' ? 'en' : 'zh-CN';
+        document.title = dict.pageTitle;
+
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          const key = el.getAttribute('data-i18n');
+          if (!key || !(key in dict)) return;
+          if (key === 'bento3Mono' || key === 'heroTitle') {
+            el.innerHTML = dict[key].replace('\n', '<br />');
+          } else {
+            el.textContent = dict[key];
+          }
+        });
+
+        document.getElementById('lang-zh').setAttribute('aria-pressed', String(currentLang === 'zh'));
+        document.getElementById('lang-en').setAttribute('aria-pressed', String(currentLang === 'en'));
+
+        try {
+          localStorage.setItem('tb_site_lang', currentLang);
+        } catch {}
+
+        renderSample();
+      }
+
+      document.getElementById('lang-zh').addEventListener('click', () => applyLang('zh'));
+      document.getElementById('lang-en').addEventListener('click', () => applyLang('en'));
+
+      document.querySelectorAll('.demo-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeSample = Number(btn.dataset.sample) || 0;
+          renderSample();
+        });
+      });
+
+      const tabUnpacked = document.getElementById('tab-unpacked');
+      const tabCws = document.getElementById('tab-cws');
+      const panelUnpacked = document.getElementById('panel-unpacked');
+      const panelCws = document.getElementById('panel-cws');
+
+      function selectInstallTab(which) {
+        const isUnpacked = which === 'unpacked';
+        tabUnpacked.setAttribute('aria-selected', String(isUnpacked));
+        tabCws.setAttribute('aria-selected', String(!isUnpacked));
+        panelUnpacked.hidden = !isUnpacked;
+        panelCws.hidden = isUnpacked;
+      }
+
+      tabUnpacked.addEventListener('click', () => selectInstallTab('unpacked'));
+      tabCws.addEventListener('click', () => selectInstallTab('cws'));
+
+      resolveGitHubLinks();
+      applyLang(detectInitialLang());
+    })();
+  </script>
 </body>
 </html>
