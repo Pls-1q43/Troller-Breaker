@@ -47,19 +47,17 @@ export function buildExtensionFiles(
       name: '__MSG_extName__',
       version: '1.0.0',
       description: '__MSG_extDescription__',
-      homepage_url: 'https://1q43.blog',
+      homepage_url: 'https://tb.1q43.blog',
       permissions: [
         'alarms',
         'storage',
         'notifications',
         'cookies',
-        'tabs',
         'declarativeNetRequest',
       ],
       host_permissions: [
         'https://weibo.com/*',
         'https://www.weibo.com/*',
-        'https://m.weibo.cn/*',
         'https://x.com/*',
         'https://twitter.com/*',
         'https://web.okjike.com/*',
@@ -67,7 +65,6 @@ export function buildExtensionFiles(
         'https://generativelanguage.googleapis.com/*',
         'https://api.openai.com/*',
         'https://api.typesafe.ai/*',
-        'https://openrouter.ai/*',
       ],
       optional_host_permissions: [
         'https://*/*',
@@ -4839,7 +4836,6 @@ const BUILTIN_PROVIDER_HOSTS = new Set([
   'generativelanguage.googleapis.com',
   'api.openai.com',
   'api.typesafe.ai',
-  'openrouter.ai',
 ]);
 
 async function ensureOriginPermission(baseUrl) {

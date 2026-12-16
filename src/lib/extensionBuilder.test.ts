@@ -82,6 +82,21 @@ test('buildExtensionFiles produces a v1.0.0 multi-provider i18n BYOK MV3 extensi
   assert.equal(manifest.default_locale, 'zh_CN');
   assert.equal(manifest.background.type, undefined, 'Classic SW required for importScripts("i18n.js")');
   assert.equal(manifest.options_ui.open_in_tab, true);
+  assert.equal(
+    manifest.permissions.includes('tabs'),
+    false,
+    'Must not request unused tabs permission (CWS Purple Potassium)',
+  );
+  assert.equal(
+    manifest.host_permissions.includes('https://m.weibo.cn/*'),
+    false,
+    'Must not request unused m.weibo.cn host permission',
+  );
+  assert.equal(
+    manifest.host_permissions.includes('https://openrouter.ai/*'),
+    false,
+    'Must not request unused openrouter.ai default host permission',
+  );
   for (const host of [
     'https://weibo.com/*',
     'https://x.com/*',
@@ -133,7 +148,7 @@ test('buildExtensionFiles produces a v1.0.0 multi-provider i18n BYOK MV3 extensi
   assert.ok(enLocale.extName.message.length <= 75, 'en extName exceeds 75 chars');
   assert.ok(zhLocale.extDescription.message.length <= 132, 'zh extDescription exceeds 132 chars');
   assert.ok(enLocale.extDescription.message.length <= 132, 'en extDescription exceeds 132 chars');
-  assert.equal(manifest.homepage_url, 'https://1q43.blog');
+  assert.equal(manifest.homepage_url, 'https://tb.1q43.blog');
   for (const file of files) {
     assert.equal(file.content.includes('清评卫士'), false, `${file.path} should not contain old Chinese brand name`);
     assert.equal(file.content.includes('Comment Guard'), false, `${file.path} should not contain old English brand name`);

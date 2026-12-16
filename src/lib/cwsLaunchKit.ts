@@ -171,12 +171,6 @@ X: https://x.com/JeffreyCalm`,
         'Reads login/CSRF session cookies strictly on weibo.com, x.com/twitter.com, and web.okjike.com in order to detect whether the user is signed in, automatically whitelist the user’s own account, and authenticate official platform comment-fetch and moderation API calls on the user’s behalf. Cookies are never transmitted to any third-party or developer server.',
     },
     {
-      permission: 'tabs',
-      scope: 'Core permission',
-      justification:
-        'Opens the first-install onboarding tab (options.html#onboarding) and focuses or opens the extension moderation console tab (options.html) from the toolbar popup.',
-    },
-    {
       permission: 'declarativeNetRequest',
       scope: 'Core permission',
       justification:
@@ -186,7 +180,7 @@ X: https://x.com/JeffreyCalm`,
       permission: 'host_permissions',
       scope: 'Platform & built-in AI endpoints',
       justification:
-        'Platform hosts (weibo.com, www.weibo.com, m.weibo.cn, x.com, twitter.com, web.okjike.com, api.ruguoapp.com) are required to fetch received replies and execute user-approved moderation actions. AI provider hosts (generativelanguage.googleapis.com, api.openai.com, api.typesafe.ai, openrouter.ai) allow direct BYOK classification requests without any developer proxy server.',
+        'Platform hosts (weibo.com, www.weibo.com, x.com, twitter.com, web.okjike.com, api.ruguoapp.com) are required to fetch received replies and execute user-approved moderation actions. AI provider hosts (generativelanguage.googleapis.com, api.openai.com, api.typesafe.ai) allow direct BYOK classification requests without any developer proxy server.',
     },
     {
       permission: 'optional_host_permissions',
