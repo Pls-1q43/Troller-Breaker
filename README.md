@@ -62,8 +62,8 @@
 确保本地已安装 **Node.js 20+**，然后执行：
 
 ```bash
-git clone <你的仓库地址>
-cd troller-breaker
+git clone https://github.com/Pls-1q43/Troller-Breaker.git
+cd Troller-Breaker
 npm install
 ```
 
@@ -179,8 +179,8 @@ You can install Troller Breaker directly in Chrome without using the Chrome Web 
 Requires **Node.js 20+**:
 
 ```bash
-git clone <your-repo-url>
-cd troller-breaker
+git clone https://github.com/Pls-1q43/Troller-Breaker.git
+cd Troller-Breaker
 npm install
 
 # Export troller-breaker-chrome-ext.zip directly via CLI

@@ -139,6 +139,9 @@ test('CWS v1.0.0 launch kit documents, character limits, and bundled 128px icon 
   assert.ok(indexHtml.includes('而是为了维护讨论'));
   assert.ok(indexHtml.includes('Protect real discussions, not censor opinions.'));
   assert.ok(indexHtml.includes('./privacy.html'));
+  assert.ok(indexHtml.includes('https://github.com/Pls-1q43/Troller-Breaker'));
+  assert.ok(indexHtml.includes('https://github.com/Pls-1q43/Troller-Breaker/releases'));
+  assert.equal(indexHtml.includes('href="https://github.com"'), false);
   assert.ok(indexHtml.includes('gemini-decision-2'));
   assert.ok(indexHtml.includes('gemini-decision-1'));
 

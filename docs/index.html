@@ -977,7 +977,7 @@
             <div class="hero-actions">
               <a href="#install" class="btn-primary" data-i18n="heroPrimaryCta">安装 Chrome 插件</a>
               <a href="./privacy.html" class="text-link" data-i18n="heroPrivacyLink">阅读隐私政策</a>
-              <a href="https://github.com" id="hero-github-link" class="text-link" rel="noopener noreferrer" data-i18n="heroSourceLink">查看源码</a>
+              <a href="https://github.com/Pls-1q43/Troller-Breaker" id="hero-github-link" class="text-link" rel="noopener noreferrer" data-i18n="heroSourceLink">查看源码</a>
             </div>
 
             <div class="hero-footnote">
@@ -1188,7 +1188,7 @@
               <h3 data-i18n="unpackedTitle">非商店模式：4 步加载开源插件</h3>
               <p data-i18n="unpackedSub">无需开发环境，直接解压即可在 Chrome / Edge / Arc 中使用。</p>
             </div>
-            <a href="https://github.com" id="releases-download-link" class="btn-primary" rel="noopener noreferrer" data-i18n="unpackedCta">
+            <a href="https://github.com/Pls-1q43/Troller-Breaker/releases" id="releases-download-link" class="btn-primary" rel="noopener noreferrer" data-i18n="unpackedCta">
               前往 GitHub Releases 下载 ZIP
             </a>
           </div>
@@ -1303,7 +1303,7 @@
 
       <div class="footer-links">
         <a href="./privacy.html" data-i18n="footerPrivacy">隐私政策</a>
-        <a href="https://github.com" id="footer-github-link" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Pls-1q43/Troller-Breaker" id="footer-github-link" rel="noopener noreferrer">GitHub</a>
         <a href="https://1q43.blog" rel="noopener noreferrer">1q43.blog</a>
         <a href="https://x.com/JeffreyCalm" rel="noopener noreferrer">X (@JeffreyCalm)</a>
       </div>
@@ -1671,25 +1671,6 @@
         return nav.startsWith('zh') ? 'zh' : 'en';
       }
 
-      function resolveGitHubLinks() {
-        const host = window.location.hostname || '';
-        if (host.endsWith('.github.io')) {
-          const owner = host.slice(0, -'.github.io'.length);
-          const segments = window.location.pathname.split('/').filter(Boolean);
-          const repo = segments[0] || '';
-          const repoUrl = repo
-            ? 'https://github.com/' + owner + '/' + repo
-            : 'https://github.com/' + owner;
-          const releasesUrl = repo ? repoUrl + '/releases' : repoUrl;
-          ['hero-github-link', 'footer-github-link'].forEach((id) => {
-            const el = document.getElementById(id);
-            if (el) el.setAttribute('href', repoUrl);
-          });
-          const rel = document.getElementById('releases-download-link');
-          if (rel) rel.setAttribute('href', releasesUrl);
-        }
-      }
-
       function renderSample() {
         const s = SAMPLES[activeSample][currentLang];
         document.getElementById('demo-author').textContent = s.author;
@@ -1768,7 +1749,6 @@
       tabUnpacked.addEventListener('click', () => selectInstallTab('unpacked'));
       tabCws.addEventListener('click', () => selectInstallTab('cws'));
 
-      resolveGitHubLinks();
       applyLang(detectInitialLang());
     })();
   </script>

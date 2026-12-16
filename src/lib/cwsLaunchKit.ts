@@ -126,7 +126,7 @@ X: https://x.com/JeffreyCalm`,
     },
     category: 'Social & Communication (社交与通讯)',
     languages: 'Chinese (Simplified), English',
-    homepageUrl: 'https://1q43.blog',
+    homepageUrl: 'https://tb.1q43.blog',
     supportUrl: 'https://x.com/JeffreyCalm',
   },
   singlePurpose:
@@ -348,7 +348,7 @@ export function buildCwsStoreListingMarkdown(): string {
 - **Languages**: \`${listing.languages}\`
 - **Homepage URL**: ${listing.homepageUrl}
 - **Support URL**: ${listing.supportUrl}
-- **Privacy Policy URL**: 开启 GitHub Pages（\`Settings → Pages → main / /docs\`）后填入 \`https://<你的GitHub用户名>.github.io/<仓库名>/privacy.html\`（或发布至 \`https://1q43.blog/troller-breaker-privacy\`）
+- **Privacy Policy URL**: \`https://tb.1q43.blog/privacy.html\`（由本仓库 GitHub Pages \`main / /docs\` + \`docs/CNAME\` 托管）
 - **Author**: ${author.name} (${author.xHandle})
 
 ---
