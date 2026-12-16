@@ -7,6 +7,7 @@ import {
   getCwsStoreIconBlob,
   renderCwsPromoTileBlob,
   renderCwsScreenshotBlob,
+  type CwsAssetLocale,
 } from '../lib/cwsLaunchKit';
 import type { GuardPolicyConfig } from '../lib/types';
 
@@ -26,6 +27,7 @@ interface CwsLaunchKitPanelProps {
 
 export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
   const [activeTab, setActiveTab] = useState<KitTab>('listing');
+  const [assetLocale, setAssetLocale] = useState<CwsAssetLocale>('en');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [downloadingAsset, setDownloadingAsset] = useState<string | null>(null);
   const [assetError, setAssetError] = useState<string | null>(null);
@@ -64,15 +66,18 @@ export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
     }
   }
 
-  async function handleDownloadPromo(variant: 'small_440x280' | 'marquee_1400x560') {
-    setDownloadingAsset(variant);
+  async function handleDownloadPromo(
+    variant: 'small_440x280' | 'marquee_1400x560',
+    locale: CwsAssetLocale = assetLocale,
+  ) {
+    setDownloadingAsset(`${variant}_${locale}`);
     setAssetError(null);
     try {
-      const blob = await renderCwsPromoTileBlob(variant);
+      const blob = await renderCwsPromoTileBlob(variant, locale);
       const filename =
         variant === 'small_440x280'
-          ? 'troller-breaker-promo-440x280.png'
-          : 'troller-breaker-marquee-1400x560.png';
+          ? `troller-breaker-promo-${locale}-440x280.png`
+          : `troller-breaker-marquee-${locale}-1400x560.png`;
       triggerBlobDownload(blob, filename);
     } catch (err) {
       setAssetError(err instanceof Error ? err.message : '生成宣传图失败');
@@ -81,15 +86,18 @@ export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
     }
   }
 
-  async function handleDownloadScreenshot(variant: 'queue_1280x800' | 'settings_1280x800') {
-    setDownloadingAsset(variant);
+  async function handleDownloadScreenshot(
+    variant: 'queue_1280x800' | 'settings_1280x800',
+    locale: CwsAssetLocale = assetLocale,
+  ) {
+    setDownloadingAsset(`${variant}_${locale}`);
     setAssetError(null);
     try {
-      const blob = await renderCwsScreenshotBlob(variant);
+      const blob = await renderCwsScreenshotBlob(variant, locale);
       const filename =
         variant === 'queue_1280x800'
-          ? 'troller-breaker-screenshot-1-queue-1280x800.png'
-          : 'troller-breaker-screenshot-2-settings-1280x800.png';
+          ? `troller-breaker-screenshot-1-queue-${locale}-1280x800.png`
+          : `troller-breaker-screenshot-2-settings-${locale}-1280x800.png`;
       triggerBlobDownload(blob, filename);
     } catch (err) {
       setAssetError(err instanceof Error ? err.message : '生成截图失败');
@@ -393,8 +401,8 @@ export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
         {activeTab === 'privacy' && (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-slate-600">
-                可直接复制并发布到 <span className="font-mono text-slate-900">https://1q43.blog</span> 作为隐私政策 URL，也已自动包含在本地下载的 CWS 提交材料包中（不上传到 GitHub）。
+              <p className="text-xs text-slate-600 leading-relaxed">
+                仓库已内置静态隐私页 <span className="font-mono text-slate-900">docs/privacy.html</span>，推送至 GitHub 后在 <strong>Settings → Pages</strong> 选择 <span className="font-mono text-slate-900">main / /docs</span> 即可直接免费托管（访问地址 <span className="font-mono text-slate-900">https://&lt;用户名&gt;.github.io/&lt;仓库名&gt;/privacy.html</span>）；也可以复制下方 Markdown 发布到个人博客。
               </p>
               <CopyBtn
                 id="privacy-md"
@@ -428,14 +436,46 @@ export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
 
         {activeTab === 'assets' && (
           <div className="space-y-4">
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Chrome Web Store 公开上架必须提供 <strong>128×128 商店图标</strong>、<strong>440×280 小型宣传图</strong> 与至少 1 张 <strong>1280×800 插件截图</strong>（1400×560 大横幅为可选推荐）。下方所有图片均可单独导出，或点击顶部红色按钮一次性打包带走。
-            </p>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Chrome Web Store 公开上架需提供 <strong>128×128 商店图标</strong>、<strong>440×280 小型宣传图</strong> 与至少 1 张 <strong>1280×800 截图</strong>。顶部一键打包 ZIP 已同时包含 <strong>英文版 (assets/en/)</strong> 与 <strong>中文版 (assets/zh/)</strong> 全套图片，也可在下方切换语言单独导出。
+              </p>
+              <div
+                role="group"
+                aria-label="选择导出素材语言"
+                className="inline-flex items-center p-1 bg-slate-100 rounded-lg shrink-0 self-start sm:self-auto"
+              >
+                <button
+                  type="button"
+                  data-testid="cws-asset-locale-en"
+                  onClick={() => setAssetLocale('en')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    assetLocale === 'en'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  English（英文版 · 推荐）
+                </button>
+                <button
+                  type="button"
+                  data-testid="cws-asset-locale-zh"
+                  onClick={() => setAssetLocale('zh')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    assetLocale === 'zh'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  简体中文版
+                </button>
+              </div>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3 bg-slate-50/60">
                 <div className="space-y-1">
                   <div className="text-sm font-semibold text-slate-900">商店图标 (128×128)</div>
-                  <p className="text-xs text-slate-500">PNG · 透明圆角 · 必填</p>
+                  <p className="text-xs text-slate-500">PNG · 通用图标 · 必填</p>
                 </div>
                 <button
                   type="button"
@@ -451,69 +491,85 @@ export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
 
               <div className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3 bg-slate-50/60">
                 <div className="space-y-1">
-                  <div className="text-sm font-semibold text-slate-900">小型宣传图 (440×280)</div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    小型宣传图 (440×280 · {assetLocale === 'en' ? 'EN' : '中文'})
+                  </div>
                   <p className="text-xs text-slate-500">Small Promo Tile · PNG · 公开上架必填</p>
                 </div>
                 <button
                   type="button"
                   data-testid="download-cws-promo-440"
-                  onClick={() => handleDownloadPromo('small_440x280')}
-                  disabled={downloadingAsset === 'small_440x280'}
+                  onClick={() => handleDownloadPromo('small_440x280', assetLocale)}
+                  disabled={downloadingAsset === `small_440x280_${assetLocale}`}
                   className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#D93829] hover:bg-[#B92B1E] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  导出 440×280 PNG
+                  导出 {assetLocale === 'en' ? '英文' : '中文'} 440×280 PNG
                 </button>
               </div>
 
               <div className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3 bg-slate-50/60">
                 <div className="space-y-1">
-                  <div className="text-sm font-semibold text-slate-900">大横幅图 (1400×560)</div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    大横幅图 (1400×560 · {assetLocale === 'en' ? 'EN' : '中文'})
+                  </div>
                   <p className="text-xs text-slate-500">Marquee Promo Tile · PNG · 精选推荐</p>
                 </div>
                 <button
                   type="button"
                   data-testid="download-cws-marquee-1400"
-                  onClick={() => handleDownloadPromo('marquee_1400x560')}
-                  disabled={downloadingAsset === 'marquee_1400x560'}
+                  onClick={() => handleDownloadPromo('marquee_1400x560', assetLocale)}
+                  disabled={downloadingAsset === `marquee_1400x560_${assetLocale}`}
                   className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  导出 1400×560 PNG
+                  导出 {assetLocale === 'en' ? '英文' : '中文'} 1400×560 PNG
                 </button>
               </div>
 
               <div className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3 bg-slate-50/60">
                 <div className="space-y-1">
-                  <div className="text-sm font-semibold text-slate-900">插件截图 1 (1280×800)</div>
-                  <p className="text-xs text-slate-500">三平台评论队列与 AI 判定 · PNG · 必填</p>
+                  <div className="text-sm font-semibold text-slate-900">
+                    插件截图 1 (1280×800 · {assetLocale === 'en' ? 'EN' : '中文'})
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    {assetLocale === 'en'
+                      ? 'Unified Reply Queue & AI Scoring · PNG · Required'
+                      : '三平台评论队列与 AI 判定 · PNG · 必填'}
+                  </p>
                 </div>
                 <button
                   type="button"
                   data-testid="download-cws-shot-queue"
-                  onClick={() => handleDownloadScreenshot('queue_1280x800')}
-                  disabled={downloadingAsset === 'queue_1280x800'}
+                  onClick={() => handleDownloadScreenshot('queue_1280x800', assetLocale)}
+                  disabled={downloadingAsset === `queue_1280x800_${assetLocale}`}
                   className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  导出评论队列截图
+                  导出{assetLocale === 'en' ? '英文' : '中文'}队列截图
                 </button>
               </div>
 
               <div className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3 bg-slate-50/60">
                 <div className="space-y-1">
-                  <div className="text-sm font-semibold text-slate-900">插件截图 2 (1280×800)</div>
-                  <p className="text-xs text-slate-500">独立平台策略与 BYOK 多模型 · PNG · 推荐</p>
+                  <div className="text-sm font-semibold text-slate-900">
+                    插件截图 2 (1280×800 · {assetLocale === 'en' ? 'EN' : '中文'})
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    {assetLocale === 'en'
+                      ? 'Per-Platform Modes & BYOK Engine · PNG · Recommended'
+                      : '独立平台策略与 BYOK 多模型 · PNG · 推荐'}
+                  </p>
                 </div>
                 <button
                   type="button"
                   data-testid="download-cws-shot-settings"
-                  onClick={() => handleDownloadScreenshot('settings_1280x800')}
-                  disabled={downloadingAsset === 'settings_1280x800'}
+                  onClick={() => handleDownloadScreenshot('settings_1280x800', assetLocale)}
+                  disabled={downloadingAsset === `settings_1280x800_${assetLocale}`}
                   className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  导出策略设置截图
+                  导出{assetLocale === 'en' ? '英文' : '中文'}设置截图
                 </button>
               </div>
             </div>

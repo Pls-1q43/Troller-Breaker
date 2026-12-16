@@ -111,7 +111,9 @@ test('CWS v1.0.0 launch kit documents, character limits, and bundled 128px icon 
 
   const listingMd = buildCwsStoreListingMarkdown();
   assert.ok(listingMd.includes('v1.0.0'));
-  assert.ok(listingMd.includes('screenshot-1-queue-1280x800.png'));
+  assert.ok(listingMd.includes('assets/en/screenshot-1-queue-1280x800.png'));
+  assert.ok(listingMd.includes('assets/zh/screenshot-1-queue-1280x800.png'));
+  assert.ok(listingMd.includes('privacy.html'));
   assert.equal(listingMd.includes('3.4'), false);
   assert.equal(listingMd.includes('3.5'), false);
 
@@ -125,5 +127,13 @@ test('CWS v1.0.0 launch kit documents, character limits, and bundled 128px icon 
   const iconBuf = Buffer.from(await iconBlob.arrayBuffer());
   assert.equal(iconBuf.readUInt32BE(16), 128);
   assert.equal(iconBuf.readUInt32BE(20), 128);
+
+  const fs = await import('node:fs');
+  const privacyHtml = fs.readFileSync('docs/privacy.html', 'utf8');
+  assert.ok(privacyHtml.includes('Troller Breaker'));
+  assert.ok(privacyHtml.includes('v1.0.0'));
+  assert.ok(privacyHtml.includes('Gemini Decision'));
+  assert.ok(fs.existsSync('docs/index.html'));
+  assert.ok(fs.existsSync('docs/.nojekyll'));
 });
 

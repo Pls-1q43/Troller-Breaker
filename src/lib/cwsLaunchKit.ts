@@ -43,6 +43,8 @@ export interface CwsLaunchKit {
   firstTimeSteps: { step: string; title: string; detail: string }[];
 }
 
+export type CwsAssetLocale = 'en' | 'zh';
+
 export const CWS_KIT_VERSION = '1.0.0';
 export const CWS_SUBMISSION_KIT_ZIP_FILENAME = `troller-breaker-v${CWS_KIT_VERSION}-cws-submission-kit.zip`;
 export const CWS_EXTENSION_ARCHIVE_NAME = `troller-breaker-chrome-ext-v${CWS_KIT_VERSION}.zip`;
@@ -309,19 +311,19 @@ jobs:
       step: '01',
       title: '本地下载全套 CWS 提交材料包',
       detail:
-        '点击右侧「一键打包下载全部 CWS 首次提交材料 (.zip)」，内含 v1.0.0 插件包、中英文文案、隐私政策、权限说明、图标、宣传图与 2 张 1280×800 截图（这些材料不会上传到 GitHub）。',
+        '点击右侧「一键打包下载全部 CWS 首次提交材料 (.zip)」，内含 v1.0.0 插件包、中英文文案、隐私政策、权限说明、图标，以及英文版 + 中文版宣传图与 1280×800 截图。',
     },
     {
       step: '02',
-      title: '发布隐私政策页面',
+      title: '通过 GitHub Pages 托管隐私政策页',
       detail:
-        '把材料包里的 02-PRIVACY-POLICY.md 发布到你的博客（如 https://1q43.blog/troller-breaker-privacy），拿到公开可访问的 URL 供商店填写。',
+        '仓库已内置 docs/privacy.html：推送代码后在 GitHub 仓库 Settings → Pages 选择 Branch: main、Folder: /docs，即可免费获得 HTTPS 隐私页地址（https://<用户名>.github.io/<仓库名>/privacy.html）。',
     },
     {
       step: '03',
       title: 'Chrome Web Store 首次提交（Public 公开）',
       detail:
-        '进入 Chrome Web Store Developer Dashboard 上传压缩包里的 troller-breaker-chrome-ext-v1.0.0.zip，对照 01/03 文档填入文案、权限说明、审核测试指引并上传 assets/ 图片，选择 Public 提交审核。',
+        '进入 Chrome Web Store Developer Dashboard 上传压缩包里的 troller-breaker-chrome-ext-v1.0.0.zip，填入文案、权限说明、审核测试指引并上传 assets/en/（英文）或 assets/zh/（中文）图片，选择 Public 提交审核。',
     },
     {
       step: '04',
@@ -346,7 +348,7 @@ export function buildCwsStoreListingMarkdown(): string {
 - **Languages**: \`${listing.languages}\`
 - **Homepage URL**: ${listing.homepageUrl}
 - **Support URL**: ${listing.supportUrl}
-- **Privacy Policy URL**: 建议发布 \`02-PRIVACY-POLICY.md\` 至 \`https://1q43.blog/troller-breaker-privacy\` 后填入
+- **Privacy Policy URL**: 开启 GitHub Pages（\`Settings → Pages → main / /docs\`）后填入 \`https://<你的GitHub用户名>.github.io/<仓库名>/privacy.html\`（或发布至 \`https://1q43.blog/troller-breaker-privacy\`）
 - **Author**: ${author.name} (${author.xHandle})
 
 ---
@@ -377,13 +379,19 @@ ${listing.en.description}
 
 ---
 
-## 商店素材清单（位于压缩包 \`assets/\` 目录）
+## 商店素材清单（位于压缩包 \`assets/\` 目录，同时提供英文版与中文版）
 
 - \`assets/icon-128x128.png\` — 商店图标（128×128 PNG，必填）
-- \`assets/promo-small-440x280.png\` — 小型宣传图（440×280 PNG，公开上架必填）
-- \`assets/promo-marquee-1400x560.png\` — 大横幅图（1400×560 PNG，可选推荐）
-- \`assets/screenshot-1-queue-1280x800.png\` — 插件截图 1：三平台评论队列与 AI 判定（1280×800 PNG，必填）
-- \`assets/screenshot-2-settings-1280x800.png\` — 插件截图 2：三平台独立策略与 BYOK 多模型设置（1280×800 PNG，推荐）
+- **English Assets（英文版，CWS 推荐）**：
+  - \`assets/en/promo-small-440x280.png\` — Small Promo Tile (440×280 PNG)
+  - \`assets/en/promo-marquee-1400x560.png\` — Marquee Promo Tile (1400×560 PNG)
+  - \`assets/en/screenshot-1-queue-1280x800.png\` — Screenshot 1: Multi-Platform Queue & AI Scoring (1280×800 PNG)
+  - \`assets/en/screenshot-2-settings-1280x800.png\` — Screenshot 2: Per-Platform Modes & BYOK Setup (1280×800 PNG)
+- **Chinese Assets（中文版）**：
+  - \`assets/zh/promo-small-440x280.png\` — 小型宣传图（440×280 PNG）
+  - \`assets/zh/promo-marquee-1400x560.png\` — 大横幅图（1400×560 PNG）
+  - \`assets/zh/screenshot-1-queue-1280x800.png\` — 插件截图 1：三平台评论队列与 AI 判定（1280×800 PNG）
+  - \`assets/zh/screenshot-2-settings-1280x800.png\` — 插件截图 2：三平台独立策略与 BYOK 多模型设置（1280×800 PNG）
 `;
 }
 
@@ -476,9 +484,11 @@ export function getCwsStoreIconBlob(): Blob {
  */
 export async function renderCwsPromoTileBlob(
   variant: 'small_440x280' | 'marquee_1400x560',
+  locale: CwsAssetLocale = 'zh',
 ): Promise<Blob> {
   const width = variant === 'small_440x280' ? 440 : 1400;
   const height = variant === 'small_440x280' ? 280 : 560;
+  const isEn = locale === 'en';
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -519,26 +529,49 @@ export async function renderCwsPromoTileBlob(
     const topY = 38;
     ctx.drawImage(logoImg, padX, topY, logoSize, logoSize);
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 28px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
-    ctx.fillText('喷子杀手', padX + logoSize + 18, topY + 32);
+    if (isEn) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 24px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('Troller Breaker', padX + logoSize + 18, topY + 32);
 
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    ctx.fillText('TROLLER BREAKER · v1.0', padX + logoSize + 18, topY + 56);
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('CHROME EXTENSION · v1.0', padX + logoSize + 18, topY + 55);
 
-    ctx.fillStyle = '#F1F5F9';
-    ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
-    ctx.fillText('不是为了审查，而是为了维护讨论', padX, 152);
+      ctx.fillStyle = '#F1F5F9';
+      ctx.font = '600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('Protect real discussions. Filter toxicity.', padX, 152);
 
-    ctx.fillStyle = '#CBD5E1';
-    ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
-    ctx.fillText('微博删评 · X 隐藏回复 · 即刻折叠免打扰', padX, 184);
-    ctx.fillText('支持 Gemini / OpenAI / Jev · 本地直连零中转', padX, 208);
+      ctx.fillStyle = '#CBD5E1';
+      ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('Weibo Delete · X Hide Reply · Jike Collapse', padX, 184);
+      ctx.fillText('BYOK Gemini Decision · OpenAI · Jev (Local)', padX, 208);
 
-    ctx.fillStyle = '#64748B';
-    ctx.font = '500 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText('by @评论尸 · 1q43.blog', padX, 248);
+      ctx.fillStyle = '#64748B';
+      ctx.font = '500 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('by @JeffreyCalm · 1q43.blog', padX, 248);
+    } else {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 28px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
+      ctx.fillText('喷子杀手', padX + logoSize + 18, topY + 32);
+
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('TROLLER BREAKER · v1.0', padX + logoSize + 18, topY + 56);
+
+      ctx.fillStyle = '#F1F5F9';
+      ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
+      ctx.fillText('不是为了审查，而是为了维护讨论', padX, 152);
+
+      ctx.fillStyle = '#CBD5E1';
+      ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
+      ctx.fillText('微博删评 · X 隐藏回复 · 即刻折叠免打扰', padX, 184);
+      ctx.fillText('支持 Gemini / OpenAI / Jev · 本地直连零中转', padX, 208);
+
+      ctx.fillStyle = '#64748B';
+      ctx.font = '500 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('by @评论尸 · 1q43.blog', padX, 248);
+    }
   } else {
     const logoSize = 148;
     const padX = 110;
@@ -550,21 +583,39 @@ export async function renderCwsPromoTileBlob(
     ctx.font = '700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     ctx.fillText('TROLLER BREAKER v1.0 · CHROME EXTENSION', textX, 185);
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 64px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
-    ctx.fillText('喷子杀手', textX, 260);
+    if (isEn) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 58px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('Troller Breaker', textX, 258);
 
-    ctx.fillStyle = '#E2E8F0';
-    ctx.font = '500 26px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
-    ctx.fillText('不是为了“审查”，而是为了维护讨论，拒绝阴阳怪气。', textX, 318);
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = '500 25px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('Built to protect real discussions — not to censor opinions.', textX, 316);
 
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '400 20px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
-    ctx.fillText('微博自动删评 · X 原生隐藏回复 · 即刻折叠免打扰 · BYOK 本地直连', textX, 366);
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '400 19px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('Weibo Auto-Delete · X Hide Reply · Jike Collapse & Mute · Strict BYOK Local Privacy', textX, 366);
 
-    ctx.fillStyle = '#64748B';
-    ctx.font = '500 16px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText('by @评论尸 · https://1q43.blog · x.com/JeffreyCalm', textX, 430);
+      ctx.fillStyle = '#64748B';
+      ctx.font = '500 16px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('by @JeffreyCalm · https://1q43.blog · x.com/JeffreyCalm', textX, 430);
+    } else {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 64px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
+      ctx.fillText('喷子杀手', textX, 260);
+
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = '500 26px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
+      ctx.fillText('不是为了“审查”，而是为了维护讨论，拒绝阴阳怪气。', textX, 318);
+
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '400 20px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
+      ctx.fillText('微博自动删评 · X 原生隐藏回复 · 即刻折叠免打扰 · BYOK 本地直连', textX, 366);
+
+      ctx.fillStyle = '#64748B';
+      ctx.font = '500 16px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('by @评论尸 · https://1q43.blog · x.com/JeffreyCalm', textX, 430);
+    }
   }
 
   return encodeCanvasPng(canvas, 'Failed to encode promo tile PNG');
@@ -572,20 +623,24 @@ export async function renderCwsPromoTileBlob(
 
 /**
  * Generates crisp pixel-exact 1280x800 Chrome Web Store product screenshots (required by CWS)
- * completely client-side with zero network calls or real user data.
+ * in either English ('en') or Chinese ('zh'), completely client-side with zero real user data.
  */
 export async function renderCwsScreenshotBlob(
   variant: 'queue_1280x800' | 'settings_1280x800',
+  locale: CwsAssetLocale = 'zh',
 ): Promise<Blob> {
   const width = 1280;
   const height = 800;
+  const isEn = locale === 'en';
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context unavailable');
 
-  const sans = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif';
+  const sans = isEn
+    ? '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'
+    : '-apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif';
   const mono = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
   // Canvas backdrop
@@ -606,19 +661,27 @@ export async function renderCwsScreenshotBlob(
   ctx.drawImage(logoImg, 24, 28, 40, 40);
 
   ctx.fillStyle = '#0F172A';
-  ctx.font = `700 19px ${sans}`;
-  ctx.fillText('喷子杀手', 76, 47);
+  ctx.font = `700 18px ${sans}`;
+  ctx.fillText(isEn ? 'Troller Breaker' : '喷子杀手', 76, 47);
   ctx.fillStyle = '#64748B';
   ctx.font = `500 12px ${mono}`;
-  ctx.fillText('Troller Breaker · v1.0', 76, 66);
+  ctx.fillText(isEn ? 'Reply Guard · v1.0' : 'Troller Breaker · v1.0', 76, 66);
 
-  const navItems = [
-    { label: '评论队列  Comment Queue', active: variant === 'queue_1280x800' },
-    { label: '潜在喷子  Repeat Offenders', active: false },
-    { label: '单条测试  Single Test', active: false },
-    { label: '处理记录  Moderation Logs', active: false },
-    { label: '设置与模型  Settings & BYOK', active: variant === 'settings_1280x800' },
-  ];
+  const navItems = isEn
+    ? [
+        { label: 'Comment Queue', active: variant === 'queue_1280x800' },
+        { label: 'Repeat Offenders', active: false },
+        { label: 'Single Test', active: false },
+        { label: 'Activity Log', active: false },
+        { label: 'Settings & BYOK', active: variant === 'settings_1280x800' },
+      ]
+    : [
+        { label: '评论队列  Comment Queue', active: variant === 'queue_1280x800' },
+        { label: '潜在喷子  Repeat Offenders', active: false },
+        { label: '单条测试  Single Test', active: false },
+        { label: '处理记录  Moderation Logs', active: false },
+        { label: '设置与模型  Settings & BYOK', active: variant === 'settings_1280x800' },
+      ];
   navItems.forEach((item, idx) => {
     const y = 104 + idx * 46;
     if (item.active) {
@@ -644,10 +707,10 @@ export async function renderCwsScreenshotBlob(
 
   ctx.fillStyle = '#0F172A';
   ctx.font = `600 12px ${sans}`;
-  ctx.fillText('本地运行 · 零中转服务器', 28, height - 96);
+  ctx.fillText(isEn ? 'Local-only · Zero servers' : '本地运行 · 零中转服务器', 28, height - 96);
   ctx.fillStyle = '#047857';
   ctx.font = `500 11px ${sans}`;
-  ctx.fillText('● 微博 / X / 即刻 会话已就绪', 28, height - 72);
+  ctx.fillText(isEn ? '● Weibo / X / Jike ready' : '● 微博 / X / 即刻 会话已就绪', 28, height - 72);
   ctx.fillStyle = '#64748B';
   ctx.font = `500 11px ${mono}`;
   ctx.fillText('Gemini Decision · BYOK', 28, height - 48);
@@ -659,8 +722,12 @@ export async function renderCwsScreenshotBlob(
   ctx.font = `700 24px ${sans}`;
   ctx.fillText(
     variant === 'queue_1280x800'
-      ? '三平台统一评论队列 · 精准区分恶意攻击与理性反驳'
-      : '三平台独立策略 · 多 AI 模型 BYOK 本地直连设置',
+      ? isEn
+        ? 'Unified Reply Queue · Filter Toxicity, Keep Real Debate'
+        : '三平台统一评论队列 · 精准区分恶意攻击与理性反驳'
+      : isEn
+        ? 'Per-Platform Moderation Modes & BYOK AI Decision Engine'
+        : '三平台独立策略 · 多 AI 模型 BYOK 本地直连设置',
     mainX,
     56,
   );
@@ -669,18 +736,24 @@ export async function renderCwsScreenshotBlob(
   ctx.fillText(
     variant === 'queue_1280x800'
       ? 'Weibo Delete · X Hide Reply · Jike Collapse & Mute — Calibrated 5-Dimension Hostility Scoring'
-      : 'Per-platform Auto-Clean / Flag Only controls · Gemini Decision (2 → 1) / OpenAI / Jev / Custom Base URL',
+      : 'Independent Auto-Clean / Flag Only controls · Gemini Decision (2 → 1) / OpenAI / Jev / Custom Base URL',
     mainX,
     82,
   );
 
   if (variant === 'queue_1280x800') {
     // 3 KPI cards
-    const kpis = [
-      { label: '已检测评论 / Scanned', value: '128', sub: '最近 24 小时 · 自动跳过本人账号', color: '#0F172A' },
-      { label: '已处理不友善 / Handled', value: '14', sub: '微博删评 7 · X 隐藏 4 · 即刻折叠 3', color: '#D93829' },
-      { label: '标记待复核 / Flagged', value: '5', sub: '标记模式下仅高亮提醒，不自动执行', color: '#B45309' },
-    ];
+    const kpis = isEn
+      ? [
+          { label: 'Scanned Comments', value: '128', sub: 'Last 24h · Auto-whitelists your accounts', color: '#0F172A' },
+          { label: 'Handled Unfriendly', value: '14', sub: 'Deleted 7 · Hidden 4 · Collapsed 3', color: '#D93829' },
+          { label: 'Flagged for Review', value: '5', sub: 'Marked for manual check in Flag Only mode', color: '#B45309' },
+        ]
+      : [
+          { label: '已检测评论 / Scanned', value: '128', sub: '最近 24 小时 · 自动跳过本人账号', color: '#0F172A' },
+          { label: '已处理不友善 / Handled', value: '14', sub: '微博删评 7 · X 隐藏 4 · 即刻折叠 3', color: '#D93829' },
+          { label: '标记待复核 / Flagged', value: '5', sub: '标记模式下仅高亮提醒，不自动执行', color: '#B45309' },
+        ];
     const cardW = (mainW - 32) / 3;
     kpis.forEach((k, i) => {
       const x = mainX + i * (cardW + 16);
@@ -712,46 +785,81 @@ export async function renderCwsScreenshotBlob(
 
     ctx.fillStyle = '#0F172A';
     ctx.font = `600 15px ${sans}`;
-    ctx.fillText('实时评论判定示例（Synthetic Demo Data）', mainX + 24, 266);
+    ctx.fillText(
+      isEn ? 'Live Scoring Preview (Synthetic Sample Data)' : '实时评论判定示例（Synthetic Demo Data）',
+      mainX + 24,
+      266,
+    );
 
-    const rows = [
-      {
-        platform: '微博',
-        author: '@示例网友A',
-        text: '就这水平还出来写长文？连基本常识都搞不懂，真是笑死人了。',
-        verdict: '已删除 · 讽刺/嘲笑挖苦',
-        metrics: '不友善概率 94%  |  敌意分 2.6 / 3.0',
-        tone: '#D93829',
-        bg: '#FEF2F2',
-      },
-      {
-        platform: 'X',
-        author: '@sample_reply_b',
-        text: 'Wow, another clueless take. Did you even think before hitting post?',
-        verdict: '已隐藏回复 · 恶意反问/挑衅',
-        metrics: 'Unfriendly 91%  |  Hostility 2.4 / 3.0',
-        tone: '#D93829',
-        bg: '#FEF2F2',
-      },
-      {
-        platform: '即刻',
-        author: '@示例用户C',
-        text: '博主是不是收钱了啊，怎么天天在这硬吹？懂的都懂。',
-        verdict: '已折叠+免打扰 · 阴阳怪气',
-        metrics: '不友善概率 86%  |  敌意分 2.1 / 3.0',
-        tone: '#B45309',
-        bg: '#FFFBEB',
-      },
-      {
-        platform: '微博',
-        author: '@理性读者D',
-        text: '我不太同意第三点的推导，实际数据里样本偏差可能更大，建议补充对照组看看。',
-        verdict: '已保留 · 理性反驳/建设性讨论',
-        metrics: '不友善概率 6%  |  敌意分 0.1 / 3.0',
-        tone: '#047857',
-        bg: '#ECFDF5',
-      },
-    ];
+    const rows = isEn
+      ? [
+          {
+            platform: 'X',
+            author: '@snarky_reply_a',
+            text: 'Wow, another clueless take. Did you even read your own thread before hitting post?',
+            verdict: 'Reply Hidden · Hostile Rhetoric',
+            metrics: 'Unfriendly 94%  |  Hostility 2.6 / 3.0  |  gemini-decision-2',
+            tone: '#D93829',
+          },
+          {
+            platform: 'Weibo',
+            author: '@troll_account_b',
+            text: 'With quality this terrible, why even bother posting? Absolutely laughable.',
+            verdict: 'Deleted · Sarcasm & Mockery',
+            metrics: 'Unfriendly 91%  |  Hostility 2.4 / 3.0  |  gemini-decision-2',
+            tone: '#D93829',
+          },
+          {
+            platform: 'Jike',
+            author: '@bait_commenter_c',
+            text: 'How much did they pay you to hype this up? Everyone can see right through it.',
+            verdict: 'Collapsed & Muted · Provocation',
+            metrics: 'Unfriendly 86%  |  Hostility 2.1 / 3.0  |  gemini-decision-2',
+            tone: '#B45309',
+          },
+          {
+            platform: 'X',
+            author: '@thoughtful_dev_d',
+            text: 'I disagree with point #3 — sample bias may skew the benchmark. Adding a control group helps.',
+            verdict: 'Kept · Constructive Disagreement',
+            metrics: 'Unfriendly 6%   |  Hostility 0.1 / 3.0  |  Preserved automatically',
+            tone: '#047857',
+          },
+        ]
+      : [
+          {
+            platform: '微博',
+            author: '@示例网友A',
+            text: '就这水平还出来写长文？连基本常识都搞不懂，真是笑死人了。',
+            verdict: '已删除 · 讽刺/嘲笑挖苦',
+            metrics: '不友善概率 94%  |  敌意分 2.6 / 3.0',
+            tone: '#D93829',
+          },
+          {
+            platform: 'X',
+            author: '@sample_reply_b',
+            text: 'Wow, another clueless take. Did you even think before hitting post?',
+            verdict: '已隐藏回复 · 恶意反问/挑衅',
+            metrics: 'Unfriendly 91%  |  Hostility 2.4 / 3.0',
+            tone: '#D93829',
+          },
+          {
+            platform: '即刻',
+            author: '@示例用户C',
+            text: '博主是不是收钱了啊，怎么天天在这硬吹？懂的都懂。',
+            verdict: '已折叠+免打扰 · 阴阳怪气',
+            metrics: '不友善概率 86%  |  敌意分 2.1 / 3.0',
+            tone: '#B45309',
+          },
+          {
+            platform: '微博',
+            author: '@理性读者D',
+            text: '我不太同意第三点的推导，实际数据里样本偏差可能更大，建议补充对照组看看。',
+            verdict: '已保留 · 理性反驳/建设性讨论',
+            metrics: '不友善概率 6%  |  敌意分 0.1 / 3.0',
+            tone: '#047857',
+          },
+        ];
 
     rows.forEach((row, idx) => {
       const y = 290 + idx * 112;
@@ -793,28 +901,55 @@ export async function renderCwsScreenshotBlob(
 
     ctx.fillStyle = '#0F172A';
     ctx.font = `600 16px ${sans}`;
-    ctx.fillText('1. 三平台独立开关与执行模式（清理模式 / 标记模式）', mainX + 24, 148);
+    ctx.fillText(
+      isEn
+        ? '1. Independent Per-Platform Moderation Modes (Auto-Clean / Flag Only)'
+        : '1. 三平台独立开关与执行模式（清理模式 / 标记模式）',
+      mainX + 24,
+      148,
+    );
 
-    const platforms = [
-      {
-        title: '微博 · weibo.com',
-        action: '自动删除不友善评论',
-        mode: '清理模式 (Auto-Clean)',
-        badgeColor: '#D93829',
-      },
-      {
-        title: 'X · x.com',
-        action: '调用原生隐藏回复 (Hide reply)',
-        mode: '清理模式 (Auto-Clean)',
-        badgeColor: '#0F172A',
-      },
-      {
-        title: '即刻 · web.okjike.com',
-        action: '自动折叠评论并设为不再通知',
-        mode: '标记模式 (Flag Only)',
-        badgeColor: '#B45309',
-      },
-    ];
+    const platforms = isEn
+      ? [
+          {
+            title: 'Weibo · weibo.com',
+            action: 'Auto-delete unfriendly comments',
+            mode: 'Auto-Clean (Delete)',
+            badgeColor: '#D93829',
+          },
+          {
+            title: 'X · x.com',
+            action: 'Native Hide reply moderation',
+            mode: 'Auto-Clean (Hide reply)',
+            badgeColor: '#0F172A',
+          },
+          {
+            title: 'Jike · web.okjike.com',
+            action: 'Collapse & mute notifications',
+            mode: 'Flag Only (Manual Review)',
+            badgeColor: '#B45309',
+          },
+        ]
+      : [
+          {
+            title: '微博 · weibo.com',
+            action: '自动删除不友善评论',
+            mode: '清理模式 (Auto-Clean)',
+            badgeColor: '#D93829',
+          },
+          {
+            title: 'X · x.com',
+            action: '调用原生隐藏回复 (Hide reply)',
+            mode: '清理模式 (Auto-Clean)',
+            badgeColor: '#0F172A',
+          },
+          {
+            title: '即刻 · web.okjike.com',
+            action: '自动折叠评论并设为不再通知',
+            mode: '标记模式 (Flag Only)',
+            badgeColor: '#B45309',
+          },
+        ];
     const pW = (mainW - 80) / 3;
     platforms.forEach((p, i) => {
       const x = mainX + 24 + i * (pW + 16);
@@ -852,17 +987,60 @@ export async function renderCwsScreenshotBlob(
 
     ctx.fillStyle = '#0F172A';
     ctx.font = `600 16px ${sans}`;
-    ctx.fillText('2. 严格 BYOK · 多 AI 决策模型与自定义接口地址', mainX + 24, 424);
+    ctx.fillText(
+      isEn
+        ? '2. Strict BYOK · Multi-Provider AI Decision Engine & Custom Base URL'
+        : '2. 严格 BYOK · 多 AI 决策模型与自定义接口地址',
+      mainX + 24,
+      424,
+    );
     ctx.fillStyle = '#64748B';
     ctx.font = `400 13px ${sans}`;
-    ctx.fillText('密钥仅保存在本地 chrome.storage.local，直接从浏览器请求你选择的模型服务商，零开发者服务器中转。', mainX + 24, 450);
+    ctx.fillText(
+      isEn
+        ? 'Keys stay strictly in local chrome.storage.local and connect directly to your chosen provider — zero developer servers.'
+        : '密钥仅保存在本地 chrome.storage.local，直接从浏览器请求你选择的模型服务商，零开发者服务器中转。',
+      mainX + 24,
+      450,
+    );
 
-    const fields = [
-      { label: '决策模型服务商 / Decision Provider', value: 'Google Gemini Decision（推荐 · 单 Key 免费日检 2 万条）' },
-      { label: '模型名称 / Model ID', value: 'gemini-decision-2  （限额满自动降级至 gemini-decision-1）' },
-      { label: '接口地址 / Base URL', value: 'https://generativelanguage.googleapis.com/v1beta   （支持自定义中转站 / 本地代理）' },
-      { label: '本地 API Key（仅存于本机）', value: '••••••••••••••••••••••••••••••••••••   [测试连接]   [保存设置]' },
-    ];
+    const fields = isEn
+      ? [
+          {
+            label: 'AI Decision Provider',
+            value: 'Google Gemini Decision (Recommended · 20,000 free checks/day per key)',
+          },
+          {
+            label: 'Model ID (Automatic Quota Fallback)',
+            value: 'gemini-decision-2   (Auto-falls back to gemini-decision-1 when full)',
+          },
+          {
+            label: 'API Base URL',
+            value: 'https://generativelanguage.googleapis.com/v1beta   (Custom proxy ready)',
+          },
+          {
+            label: 'Local API Key (Stored Locally Only)',
+            value: '••••••••••••••••••••••••••••••••••••   [Test Connection]   [Save]',
+          },
+        ]
+      : [
+          {
+            label: '决策模型服务商 / Decision Provider',
+            value: 'Google Gemini Decision（推荐 · 单 Key 免费日检 2 万条）',
+          },
+          {
+            label: '模型名称 / Model ID',
+            value: 'gemini-decision-2  （限额满自动降级至 gemini-decision-1）',
+          },
+          {
+            label: '接口地址 / Base URL',
+            value: 'https://generativelanguage.googleapis.com/v1beta   （支持自定义中转站 / 本地代理）',
+          },
+          {
+            label: '本地 API Key（仅存于本机）',
+            value: '••••••••••••••••••••••••••••••••••••   [测试连接]   [保存设置]',
+          },
+        ];
     fields.forEach((f, idx) => {
       const y = 478 + idx * 66;
       ctx.fillStyle = '#475569';
@@ -881,22 +1059,36 @@ export async function renderCwsScreenshotBlob(
     });
   }
 
-  return encodeCanvasPng(canvas, `Failed to encode screenshot ${variant}`);
+  return encodeCanvasPng(canvas, `Failed to encode screenshot ${variant} (${locale})`);
 }
 
 /**
  * Bundles every asset and document required for first-time Chrome Web Store submission
- * into one local-only ZIP archive (generated 100% client-side, never uploaded to GitHub).
+ * (including both English and Chinese graphics) into one local-only ZIP archive.
  */
 export async function buildCwsSubmissionKitZipBlob(
   policy?: Partial<GuardPolicyConfig>,
 ): Promise<Blob> {
-  const [extZipBytes, promoSmall, promoMarquee, shotQueue, shotSettings] = await Promise.all([
+  const [
+    extZipBytes,
+    promoSmallEn,
+    promoMarqueeEn,
+    shotQueueEn,
+    shotSettingsEn,
+    promoSmallZh,
+    promoMarqueeZh,
+    shotQueueZh,
+    shotSettingsZh,
+  ] = await Promise.all([
     buildClientExtensionZipBytes(policy),
-    renderCwsPromoTileBlob('small_440x280'),
-    renderCwsPromoTileBlob('marquee_1400x560'),
-    renderCwsScreenshotBlob('queue_1280x800'),
-    renderCwsScreenshotBlob('settings_1280x800'),
+    renderCwsPromoTileBlob('small_440x280', 'en'),
+    renderCwsPromoTileBlob('marquee_1400x560', 'en'),
+    renderCwsScreenshotBlob('queue_1280x800', 'en'),
+    renderCwsScreenshotBlob('settings_1280x800', 'en'),
+    renderCwsPromoTileBlob('small_440x280', 'zh'),
+    renderCwsPromoTileBlob('marquee_1400x560', 'zh'),
+    renderCwsScreenshotBlob('queue_1280x800', 'zh'),
+    renderCwsScreenshotBlob('settings_1280x800', 'zh'),
   ]);
 
   const zip = new JSZip();
@@ -905,12 +1097,21 @@ export async function buildCwsSubmissionKitZipBlob(
   zip.file('02-PRIVACY-POLICY.md', CWS_LAUNCH_KIT.privacyPolicyMarkdown);
   zip.file('03-PERMISSIONS-AND-REVIEWER-GUIDE.md', buildCwsPermissionsAndReviewerMarkdown());
   zip.file('assets/icon-128x128.png', getBundledIconBytes(128));
-  zip.file('assets/promo-small-440x280.png', new Uint8Array(await promoSmall.arrayBuffer()));
-  zip.file('assets/promo-marquee-1400x560.png', new Uint8Array(await promoMarquee.arrayBuffer()));
-  zip.file('assets/screenshot-1-queue-1280x800.png', new Uint8Array(await shotQueue.arrayBuffer()));
+  // English CWS assets
+  zip.file('assets/en/promo-small-440x280.png', new Uint8Array(await promoSmallEn.arrayBuffer()));
+  zip.file('assets/en/promo-marquee-1400x560.png', new Uint8Array(await promoMarqueeEn.arrayBuffer()));
+  zip.file('assets/en/screenshot-1-queue-1280x800.png', new Uint8Array(await shotQueueEn.arrayBuffer()));
   zip.file(
-    'assets/screenshot-2-settings-1280x800.png',
-    new Uint8Array(await shotSettings.arrayBuffer()),
+    'assets/en/screenshot-2-settings-1280x800.png',
+    new Uint8Array(await shotSettingsEn.arrayBuffer()),
+  );
+  // Chinese CWS assets
+  zip.file('assets/zh/promo-small-440x280.png', new Uint8Array(await promoSmallZh.arrayBuffer()));
+  zip.file('assets/zh/promo-marquee-1400x560.png', new Uint8Array(await promoMarqueeZh.arrayBuffer()));
+  zip.file('assets/zh/screenshot-1-queue-1280x800.png', new Uint8Array(await shotQueueZh.arrayBuffer()));
+  zip.file(
+    'assets/zh/screenshot-2-settings-1280x800.png',
+    new Uint8Array(await shotSettingsZh.arrayBuffer()),
   );
 
   const bytes = await zip.generateAsync({
