@@ -1,0 +1,1224 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { buildExtensionFiles } from './extensionBuilder';
+import { CWS_LAUNCH_KIT } from './cwsLaunchKit';
+import { generateShieldIconPng } from './pngIcon';
+
+test('buildExtensionFiles produces a v1.0.0 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
+  const files = buildExtensionFiles({
+    unfriendlyThreshold: 0.78,
+    minHostilityScore: 1.5,
+    pollIntervalMinutes: 5,
+    autoWhitelistSelf: true,
+    language: 'auto',
+    decisionProvider: {
+      activeProvider: 'openai',
+      providers: {
+        gemini: {
+          model: 'gemini-decision-2',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        },
+        openai: {
+          model: 'gpt-6-luna',
+          baseUrl: 'https://relay.example.com/v1',
+        },
+        jev: {
+          model: 'jev-latest',
+          baseUrl: 'https://api.typesafe.ai/v1',
+        },
+      },
+    },
+    platforms: {
+      weibo: { enabled: true, mode: 'auto' },
+      x: { enabled: true, mode: 'spare' },
+      jike: { enabled: false, mode: 'auto' },
+    },
+    whitelistUsers: ['测试白名单'],
+  });
+
+  const paths = files.map((f) => f.path);
+  assert.equal(files.length, 13, 'Expected 13 source files in v1.0.0 extension');
+  for (const required of [
+    'manifest.json',
+    '_locales/zh_CN/messages.json',
+    '_locales/en/messages.json',
+    'i18n.js',
+    'background.js',
+    'content.js',
+    'popup.html',
+    'popup.css',
+    'popup.js',
+    'options.html',
+    'options.css',
+    'options.js',
+    'README.md',
+  ]) {
+    assert.ok(paths.includes(required), `Missing required extension file: ${required}`);
+  }
+
+  // Ensure NO file contains any real or placeholder API key or localhost:3000 relay,
+  // and validate syntax of every JS and JSON file.
+  for (const file of files) {
+    assert.equal(file.content.includes('AIza'), false, `${file.path} must never contain a Gemini API key`);
+    assert.equal(file.content.includes('sk-proj-'), false, `${file.path} must never contain an OpenAI key`);
+    assert.equal(
+      file.content.includes('localhost:3000'),
+      false,
+      `${file.path} must not depend on localhost:3000 relay`,
+    );
+    if (file.path.endsWith('.js')) {
+      new vm.Script(file.content, { filename: file.path });
+    }
+    if (file.path.endsWith('.json')) {
+      JSON.parse(file.content);
+    }
+  }
+
+  const manifestEntry = files.find((f) => f.path === 'manifest.json')!;
+  const manifest = JSON.parse(manifestEntry.content);
+  assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.version, '1.0.0');
+  assert.equal(manifest.default_locale, 'zh_CN');
+  assert.equal(manifest.background.type, undefined, 'Classic SW required for importScripts("i18n.js")');
+  assert.equal(manifest.options_ui.open_in_tab, true);
+  for (const host of [
+    'https://weibo.com/*',
+    'https://x.com/*',
+    'https://twitter.com/*',
+    'https://web.okjike.com/*',
+    'https://api.ruguoapp.com/*',
+    'https://generativelanguage.googleapis.com/*',
+    'https://api.openai.com/*',
+    'https://api.typesafe.ai/*',
+  ]) {
+    assert.ok(manifest.host_permissions.includes(host), `Missing host permission: ${host}`);
+  }
+  assert.ok(
+    Array.isArray(manifest.optional_host_permissions) &&
+      manifest.optional_host_permissions.includes('https://*/*'),
+    'Missing optional_host_permissions for custom Base URLs',
+  );
+
+  // Validate i18n.js runtime behavior, zh/en key parity, and level-1 pipe separators
+  const i18nFile = files.find((f) => f.path === 'i18n.js')!;
+  const sandbox: Record<string, unknown> = {
+    globalThis: {} as Record<string, unknown>,
+    chrome: { i18n: { getUILanguage: () => 'en-US' } },
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(i18nFile.content, sandbox, { filename: 'i18n.js' });
+  const cgI18n = sandbox.CG_I18N as {
+    MESSAGES: { zh: Record<string, string>; en: Record<string, string> };
+    resolveLocale: (pref?: string) => 'zh' | 'en';
+    t: (lang: string, key: string, vars?: Record<string, string | number>) => string;
+  };
+  assert.ok(cgI18n && cgI18n.MESSAGES);
+  const zhKeys = Object.keys(cgI18n.MESSAGES.zh).sort();
+  const enKeys = Object.keys(cgI18n.MESSAGES.en).sort();
+  assert.deepEqual(zhKeys, enKeys, 'zh and en i18n dictionaries must have identical keys');
+  assert.equal(cgI18n.resolveLocale('auto'), 'en');
+  assert.equal(cgI18n.resolveLocale('zh'), 'zh');
+  assert.equal(cgI18n.resolveLocale('en'), 'en');
+  assert.equal(cgI18n.MESSAGES.zh.appName, '喷子杀手');
+  assert.equal(cgI18n.MESSAGES.en.appName, 'Troller Breaker');
+  assert.ok(cgI18n.MESSAGES.zh.notifTitleDelete.includes('喷子杀手'));
+  assert.ok(cgI18n.MESSAGES.en.notifTitleDelete.includes('Troller Breaker'));
+  const zhLocale = JSON.parse(files.find((f) => f.path === '_locales/zh_CN/messages.json')!.content);
+  const enLocale = JSON.parse(files.find((f) => f.path === '_locales/en/messages.json')!.content);
+  assert.ok(zhLocale.extName.message.includes('喷子杀手'));
+  assert.ok(enLocale.extName.message.includes('Troller Breaker'));
+  // Chrome Web Store strict manifest length limits (name <= 75, description <= 132)
+  assert.ok(zhLocale.extName.message.length <= 75, 'zh extName exceeds 75 chars');
+  assert.ok(enLocale.extName.message.length <= 75, 'en extName exceeds 75 chars');
+  assert.ok(zhLocale.extDescription.message.length <= 132, 'zh extDescription exceeds 132 chars');
+  assert.ok(enLocale.extDescription.message.length <= 132, 'en extDescription exceeds 132 chars');
+  assert.equal(manifest.homepage_url, 'https://1q43.blog');
+  for (const file of files) {
+    assert.equal(file.content.includes('清评卫士'), false, `${file.path} should not contain old Chinese brand name`);
+    assert.equal(file.content.includes('Comment Guard'), false, `${file.path} should not contain old English brand name`);
+  }
+  // Level-1 pipe separator in rowMetrics
+  assert.ok(cgI18n.MESSAGES.zh.rowMetrics.includes(' | '));
+  assert.ok(cgI18n.MESSAGES.en.rowMetrics.includes(' | '));
+
+  // Verify every data-i18n and data-i18n-placeholder attribute in HTML exists in BOTH zh & en
+  for (const htmlPath of ['popup.html', 'options.html']) {
+    const html = files.find((f) => f.path === htmlPath)!.content;
+    const keys = [
+      ...[...html.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1]),
+      ...[...html.matchAll(/data-i18n-placeholder="([^"]+)"/g)].map((m) => m[1]),
+    ];
+    for (const k of keys) {
+      assert.ok(k in cgI18n.MESSAGES.zh, `Missing zh i18n key "${k}" referenced in ${htmlPath}`);
+      assert.ok(k in cgI18n.MESSAGES.en, `Missing en i18n key "${k}" referenced in ${htmlPath}`);
+    }
+  }
+
+  const bg = files.find((f) => f.path === 'background.js')!;
+  assert.ok(bg.content.includes("importScripts('i18n.js')"));
+  assert.ok(bg.content.includes('"apiKey": ""'));
+  assert.ok(bg.content.includes('https://generativelanguage.googleapis.com/v1beta'));
+  assert.ok(bg.content.includes('https://api.openai.com/v1'));
+  assert.ok(bg.content.includes('https://api.typesafe.ai/v1'));
+  assert.ok(bg.content.includes('https://relay.example.com/v1'));
+  assert.ok(bg.content.includes("'x-goog-api-key': key"));
+  assert.ok(bg.content.includes('Authorization: `Bearer ${key}`'));
+  assert.ok(bg.content.includes('evaluateWithDecisionProvider'));
+  // Weibo received comments (never outbox myCmt) and real destroyComment endpoint (never dead 404 comments/destroy)
+  assert.ok(bg.content.includes('https://weibo.com/ajax/message/cmt?subtype=0&page=1'));
+  assert.equal(bg.content.includes('/ajax/message/myCmt'), false);
+  assert.ok(bg.content.includes('https://weibo.com/ajax/statuses/destroyComment'));
+  assert.equal(bg.content.includes('https://weibo.com/ajax/comments/destroy'), false);
+  // X received replies + Hide reply (ModerateTweet)
+  assert.ok(bg.content.includes('https://x.com/i/api/2/notifications/mentions.json'));
+  assert.ok(bg.content.includes('ModerateTweet'));
+  assert.ok(bg.content.includes('hide_reply'));
+  // Jike notifications + Collapse & Mute (never delete/remove)
+  assert.ok(bg.content.includes('https://api.ruguoapp.com/1.0/notifications/list'));
+  assert.ok(bg.content.includes('https://api.ruguoapp.com/1.0/comments/hide'));
+  assert.ok(bg.content.includes('https://api.ruguoapp.com/1.0/notifications/stop'));
+  assert.ok(bg.content.includes('collapseAndMuteJikeComment'));
+  assert.ok(bg.content.includes('collapse_and_mute'));
+  assert.equal(bg.content.includes('comments/remove'), false);
+  // Auto-whitelist owner account & Potential Troll List
+  assert.ok(bg.content.includes('parseWeiboSupCookie'));
+  assert.ok(bg.content.includes('https://api.ruguoapp.com/1.0/users/profile'));
+  assert.ok(bg.content.includes('"autoWhitelistSelf": true'));
+  assert.ok(bg.content.includes('isSelfAccount'));
+  assert.ok(bg.content.includes('POTENTIAL_TROLL_MIN_EXCLUSIVE'));
+  assert.ok(bg.content.includes('computePotentialTrolls'));
+  assert.ok(bg.content.includes('BATCH_CLEAN_CHUNK_SIZE = 10'));
+  assert.ok(bg.content.includes('safeHttpUrl'));
+  assert.ok(bg.content.includes('postUrl'));
+  assert.ok(bg.content.includes('commentUrl'));
+  assert.ok(bg.content.includes('options.html#onboarding'));
+  assert.ok(bg.content.includes('onboardingCompleted'));
+  // Ensure DNR rules scope strictly to extension initiatorDomains & never use active-tab proxying
+  assert.ok(bg.content.includes('initiatorDomains'));
+  assert.equal(bg.content.includes('sendTabMessage'), false, 'background.js must not proxy requests through active tabs');
+  assert.equal(bg.content.includes('iconClickAction'), false, 'iconClickAction workaround must be completely removed');
+
+  // Verify content_scripts ONLY injects into web.okjike.com (never weibo.com or x.com)
+  assert.deepEqual(manifest.content_scripts[0].matches, ['https://web.okjike.com/*']);
+
+  const contentScript = files.find((f) => f.path === 'content.js')!;
+  assert.ok(contentScript.content.includes('JIKE_TOKEN_CAPTURED'));
+  assert.ok(contentScript.content.includes('refreshToken'));
+  assert.equal(
+    contentScript.content.includes('onMessage.addListener'),
+    false,
+    'content.js must be passive with zero onMessage listeners so it never holds open tab IPC channels',
+  );
+  assert.equal(contentScript.content.includes('WEIBO_PROXY_'), false);
+  assert.equal(contentScript.content.includes('X_PROXY_'), false);
+  assert.equal(contentScript.content.includes('/ajax/message/myCmt'), false);
+
+  const optionsHtml = files.find((f) => f.path === 'options.html')!;
+  for (const id of [
+    'page-queue',
+    'page-trolls',
+    'page-verify',
+    'page-logs',
+    'page-settings',
+    'queuePaginationBar',
+    'queuePageSummary',
+    'queuePageSizeSelect',
+    'queuePrevPageBtn',
+    'queueNextPageBtn',
+    'languageSelect',
+    'providerSelect',
+    'providerModelInput',
+    'providerBaseUrlInput',
+    'resetBaseUrlBtn',
+    'providerEndpointHint',
+    'enableWeibo',
+    'modeWeibo',
+    'enableX',
+    'modeX',
+    'enableJike',
+    'modeJike',
+    'autoWhitelistSelfToggle',
+    'selfAccountsHint',
+    'selectAllCheckbox',
+    'selectUnfriendlyBtn',
+    'batchDeleteBtn',
+    'apiKeyInput',
+    'testKeyBtn',
+    'thresholdRange',
+    'hostilityRange',
+    'pollIntervalSelect',
+    'recentWindowSelect',
+    'kpiScanned',
+    'kpiHandled',
+    'kpiHandledSub',
+    'kpiFlagged',
+    'friendlyConfirmModal',
+    'friendlyModalTitle',
+    'friendlyModalDesc',
+    'friendlyModalList',
+    'friendlyModalMore',
+    'friendlyModalChunkNote',
+    'friendlyModalCancelBtn',
+    'friendlyModalOnlyUnfriendlyBtn',
+    'friendlyModalProceedAllBtn',
+    'replayOnboardingBtn',
+    'onboardingOverlay',
+    'obStep1',
+    'obStep2',
+    'obStep3',
+    'obStep4',
+    'obEnableWeibo',
+    'obModeWeibo',
+    'obEnableX',
+    'obModeX',
+    'obEnableJike',
+    'obModeJike',
+    'obProviderSelect',
+    'obAiStudioLink',
+    'obSkipBtn',
+    'obSaveBtn',
+    'obFinishBtn',
+    'obAuthorLinks',
+    'settingsAuthorCard',
+    'settingsDebugCard',
+    'debugModeToggle',
+    'debugLogCountHint',
+    'exportDebugLogsBtn',
+    'clearDebugLogsBtn',
+    'debugActionMsg',
+  ]) {
+    assert.ok(optionsHtml.content.includes(`id="${id}"`), `Missing element id="${id}" in options.html`);
+  }
+  assert.equal(
+    optionsHtml.content.includes('iconClickActionSelect'),
+    false,
+    'iconClickActionSelect must not exist in options.html',
+  );
+  assert.ok(optionsHtml.content.includes('https://1q43.blog'), 'options.html must link author blog https://1q43.blog');
+  assert.ok(
+    optionsHtml.content.includes('https://x.com/JeffreyCalm'),
+    'options.html must link author X https://x.com/JeffreyCalm',
+  );
+  assert.ok(optionsHtml.content.includes('@评论尸'), 'options.html must credit @评论尸');
+  assert.ok(
+    optionsHtml.content.includes('https://aistudio.google.com/app/api-keys'),
+    'options.html must link AI Studio to https://aistudio.google.com/app/api-keys',
+  );
+  // Every permission declared in manifest.json must have a CWS justification
+  const documentedPerms = new Set(CWS_LAUNCH_KIT.permissions.map((p) => p.permission));
+  for (const perm of manifest.permissions as string[]) {
+    assert.ok(documentedPerms.has(perm), `CWS_LAUNCH_KIT missing justification for permission "${perm}"`);
+  }
+  assert.ok(documentedPerms.has('host_permissions'));
+  assert.ok(documentedPerms.has('optional_host_permissions'));
+  assert.ok(CWS_LAUNCH_KIT.listing.zh.summary.length <= 132);
+  assert.ok(CWS_LAUNCH_KIT.listing.en.summary.length <= 132);
+  assert.ok(
+    cgI18n.MESSAGES.zh.obStep4Title === '保持理性，享受讨论。',
+    'Step 4 Chinese headline must be 保持理性，享受讨论。',
+  );
+  assert.ok(
+    cgI18n.MESSAGES.zh.obGeminiTipBefore.includes('Gemini Decision') &&
+      cgI18n.MESSAGES.zh.obGeminiTipBefore.includes('Decision 2') &&
+      cgI18n.MESSAGES.zh.obGeminiTipBefore.includes('Decision 1') &&
+      cgI18n.MESSAGES.zh.obGeminiTipAfter.includes('每个 Key 每日提供 1 万次调用额度') &&
+      cgI18n.MESSAGES.zh.obGeminiTipAfter.includes('单 Key 可满足每日 2 万条评论检查'),
+    'Step 3 Gemini tip must match exact Decision 2 -> Decision 1 and 20k/day quota copy',
+  );
+  const optionsCss = files.find((f) => f.path === 'options.css')!.content;
+  assert.ok(optionsCss.includes('.link-btn {'), 'options.css must define .link-btn styles');
+  assert.ok(
+    /\.ob-mode-select\s*\{[^}]*width:\s*auto;/s.test(optionsCss),
+    'options.css .ob-mode-select must override global select width: 100% with width: auto',
+  );
+  // Verify 3-card merged KPI strip (no legacy split kpiDeleted / kpiHidden)
+  assert.equal(optionsHtml.content.includes('id="kpiDeleted"'), false);
+  assert.equal(optionsHtml.content.includes('id="kpiHidden"'), false);
+  // Verify polling interval options are 1, 5 (recommended), 10, 15 minutes
+  for (const val of ['1', '5', '10', '15']) {
+    assert.ok(optionsHtml.content.includes(`value="${val}"`), `Missing poll option value="${val}"`);
+  }
+  assert.equal(optionsHtml.content.includes('data-i18n="poll2"'), false);
+
+  // Cross-check every getElementById reference in popup.js and options.js exists in its HTML
+  for (const [htmlPath, jsPath] of [
+    ['popup.html', 'popup.js'],
+    ['options.html', 'options.js'],
+  ]) {
+    const html = files.find((f) => f.path === htmlPath)!.content;
+    const js = files.find((f) => f.path === jsPath)!.content;
+    const htmlIds = new Set([...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
+    const jsIds = new Set([...js.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]));
+    const missing = [...jsIds].filter((id) => !htmlIds.has(id));
+    assert.deepEqual(missing, [], `${jsPath} references missing IDs in ${htmlPath}`);
+  }
+});
+
+type MessageListener = (
+  msg: Record<string, unknown>,
+  sender: unknown,
+  sendResponse: (res: unknown) => void,
+) => boolean | void;
+
+function bootBackgroundSandbox(
+  files: ReturnType<typeof buildExtensionFiles>,
+  opts: {
+    fetchHandler?: (
+      url: string,
+      init?: { method?: string; headers?: Record<string, string>; body?: string },
+    ) => Promise<{
+      ok: boolean;
+      status: number;
+      headers?: { get?: (k: string) => string | null };
+      json: () => Promise<unknown>;
+      text?: () => Promise<string>;
+    }>;
+    cookiesHandler?: (query: { domain?: string; name?: string }) => Array<{ name: string; value: string; domain?: string }>;
+    tabsQueryHandler?: (query: { url?: string | string[] }) => Array<{ id: number; active?: boolean; discarded?: boolean; windowId?: number }>;
+  } = {},
+) {
+  const i18nJs = files.find((f) => f.path === 'i18n.js')!.content;
+  const backgroundJs = files.find((f) => f.path === 'background.js')!.content;
+  const store: Record<string, unknown> = {};
+  let messageListener: MessageListener | null = null;
+  let installedListener: ((details: { reason: string }) => unknown) | null = null;
+  const createdTabs: Array<{ url?: string }> = [];
+  const dnrRulesAdded: Array<{
+    id: number;
+    condition: { urlFilter?: string; initiatorDomains?: string[]; resourceTypes?: string[] };
+  }> = [];
+
+  let tabSendMessageCalls = 0;
+  let fetchCalls = 0;
+
+  const chromeMock = {
+    i18n: { getUILanguage: () => 'en-US' },
+    storage: {
+      local: {
+        get: async (keys: string | string[]) => {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out: Record<string, unknown> = {};
+          for (const k of list) {
+            if (k in store) out[k] = structuredClone(store[k]);
+          }
+          return out;
+        },
+        set: async (patch: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(patch)) {
+            store[k] = structuredClone(v);
+          }
+        },
+      },
+    },
+    cookies: {
+      get: async (query: { url?: string; name?: string }) => {
+        if (query.name === 'XSRF-TOKEN') {
+          return { name: 'XSRF-TOKEN', value: 'xsrf_mock_value', domain: 'weibo.com' };
+        }
+        return null;
+      },
+      getAll: async (query: { domain?: string; name?: string }) => {
+        if (opts.cookiesHandler) return opts.cookiesHandler(query);
+        if (query.domain === 'weibo.com' && query.name === 'SUB') {
+          return [{ name: 'SUB', value: 'weibo_sub_session_cookie_value', domain: '.weibo.com' }];
+        }
+        if (query.domain === 'weibo.com' && query.name === 'XSRF-TOKEN') {
+          return [{ name: 'XSRF-TOKEN', value: 'xsrf_mock_value', domain: 'weibo.com' }];
+        }
+        if (query.domain === 'weibo.com' && query.name === 'SUP') {
+          return [{ name: 'SUP', value: encodeURIComponent('uid=123456&nick=DemoBlogger'), domain: '.weibo.com' }];
+        }
+        return [];
+      },
+    },
+    tabs: {
+      query: async (q: { url?: string | string[] }) => {
+        if (opts.tabsQueryHandler) return opts.tabsQueryHandler(q);
+        return [{ id: 1, active: true, discarded: false }];
+      },
+      sendMessage: async () => {
+        tabSendMessageCalls += 1;
+        return null;
+      },
+      create: async (tabOpts: { url?: string }) => {
+        createdTabs.push(tabOpts);
+        return tabOpts;
+      },
+      update: async () => ({}),
+    },
+    alarms: {
+      clear: async () => true,
+      create: () => {},
+      onAlarm: { addListener: () => {} },
+    },
+    notifications: {
+      create: () => {},
+    },
+    declarativeNetRequest: {
+      updateDynamicRules: async (arg: {
+        addRules?: Array<{
+          id: number;
+          condition: { urlFilter?: string; initiatorDomains?: string[]; resourceTypes?: string[] };
+        }>;
+      }) => {
+        if (Array.isArray(arg?.addRules)) {
+          dnrRulesAdded.length = 0;
+          dnrRulesAdded.push(...arg.addRules);
+        }
+      },
+    },
+    runtime: {
+      id: 'mock_extension_id_troller_breaker',
+      getURL: (p: string) => `chrome-extension://test/${p}`,
+      onInstalled: {
+        addListener: (fn: (details: { reason: string }) => unknown) => {
+          installedListener = fn;
+        },
+      },
+      onStartup: { addListener: () => {} },
+      onMessage: {
+        addListener: (fn: MessageListener) => {
+          messageListener = fn;
+        },
+      },
+    },
+  };
+
+  const sandbox: Record<string, unknown> = {
+    chrome: chromeMock,
+    URL,
+    URLSearchParams,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    console,
+    fetch: async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+      fetchCalls += 1;
+      if (opts.fetchHandler) return opts.fetchHandler(url, init);
+      return { ok: false, status: 500, json: async () => ({}), text: async () => '' };
+    },
+    importScripts: (scriptName: string) => {
+      if (scriptName === 'i18n.js') {
+        vm.runInContext(i18nJs, ctx, { filename: 'i18n.js' });
+      }
+    },
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(backgroundJs, ctx, { filename: 'background.js' });
+
+  assert.ok(messageListener, 'background.js must register chrome.runtime.onMessage listener');
+
+  const sendMessage = (msg: Record<string, unknown>) =>
+    new Promise<Record<string, unknown>>((resolve) => {
+      messageListener!(msg, {}, (res) => resolve(res as Record<string, unknown>));
+    });
+
+  const triggerInstalled = async (details: { reason: string }) => {
+    assert.ok(installedListener, 'background.js must register chrome.runtime.onInstalled listener');
+    await installedListener!(details);
+  };
+
+  return {
+    sendMessage,
+    store,
+    createdTabs,
+    dnrRulesAdded,
+    triggerInstalled,
+    getMetrics: () => ({ tabSendMessageCalls, fetchCalls }),
+  };
+}
+
+test('background.js GET_STATE and UPDATE_SETTINGS execute end-to-end and persist API keys across providers', async () => {
+  const files = buildExtensionFiles();
+  const { sendMessage, store } = bootBackgroundSandbox(files);
+
+  const initial = await sendMessage({ type: 'GET_STATE' });
+  assert.equal(initial.ok, true, `GET_STATE failed: ${String(initial.error || '')}`);
+  const initialSettings = initial.settings as Record<string, unknown>;
+  const initialDp = initialSettings.decisionProvider as {
+    activeProvider: string;
+    providers: Record<string, { baseUrl: string; model: string; apiKey: string }>;
+  };
+  assert.equal(initialSettings.pollIntervalMinutes, 5);
+  assert.equal(initialDp.activeProvider, 'gemini');
+  assert.equal(initialDp.providers.gemini.baseUrl, 'https://generativelanguage.googleapis.com/v1beta');
+  assert.equal(initialDp.providers.openai.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(initialDp.providers.jev.baseUrl, 'https://api.typesafe.ai/v1');
+  assert.equal(initialDp.providers.gemini.apiKey, '');
+  assert.equal((initial.platformAuth as { weibo: boolean }).weibo, true);
+
+  const updateRes = await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      language: 'en',
+      decisionProvider: {
+        activeProvider: 'openai',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: '',
+          },
+          openai: {
+            baseUrl: 'https://my-relay.example/v1',
+            model: 'gpt-6-luna',
+            apiKey: 'user-local-key-999',
+          },
+          jev: {
+            baseUrl: 'https://api.typesafe.ai/v1',
+            model: 'jev-latest',
+            apiKey: '',
+          },
+        },
+      },
+      apiKey: 'user-local-key-999',
+    },
+  });
+  assert.equal(updateRes.ok, true, `UPDATE_SETTINGS failed: ${String(updateRes.error || '')}`);
+
+  const after = await sendMessage({ type: 'GET_STATE' });
+  assert.equal(after.ok, true);
+  const afterSettings = after.settings as {
+    language: string;
+    apiKey: string;
+    decisionProvider: {
+      activeProvider: string;
+      providers: Record<string, { baseUrl: string; model: string; apiKey: string }>;
+    };
+  };
+  assert.equal(afterSettings.language, 'en');
+  assert.equal(afterSettings.decisionProvider.activeProvider, 'openai');
+  assert.equal(afterSettings.decisionProvider.providers.openai.baseUrl, 'https://my-relay.example/v1');
+  assert.equal(afterSettings.decisionProvider.providers.openai.apiKey, 'user-local-key-999');
+  assert.equal(afterSettings.apiKey, 'user-local-key-999');
+  assert.ok(store.settings, 'Settings must be persisted into chrome.storage.local');
+});
+
+test('options.js hydrates state from background.js and saves API key via settingsForm submit', async () => {
+  const files = buildExtensionFiles();
+  const { sendMessage, store } = bootBackgroundSandbox(files);
+  const i18nJs = files.find((f) => f.path === 'i18n.js')!.content;
+  const optionsHtml = files.find((f) => f.path === 'options.html')!.content;
+  const optionsJs = files.find((f) => f.path === 'options.js')!.content;
+
+  type FakeEl = {
+    id: string;
+    value: string;
+    checked: boolean;
+    disabled: boolean;
+    hidden: boolean;
+    textContent: string;
+    innerHTML: string;
+    className: string;
+    style: Record<string, string>;
+    dataset: Record<string, string>;
+    classList: {
+      add: (...c: string[]) => void;
+      remove: (...c: string[]) => void;
+      toggle: (c: string, force?: boolean) => void;
+    };
+    listeners: Record<string, Array<(ev: Record<string, unknown>) => unknown>>;
+    addEventListener: (ev: string, fn: (ev: Record<string, unknown>) => unknown) => void;
+    appendChild: (child: unknown) => void;
+    querySelectorAll: () => FakeEl[];
+    querySelector: () => FakeEl | null;
+    getAttribute: (name: string) => string | null;
+    setAttribute: (name: string, val: string) => void;
+    attrs: Record<string, string>;
+  };
+
+  function makeEl(id = '', initialText = ''): FakeEl {
+    const classes = new Set<string>();
+    const el: FakeEl = {
+      id,
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      textContent: initialText,
+      innerHTML: '',
+      className: '',
+      style: {},
+      dataset: {},
+      attrs: {},
+      listeners: {},
+      classList: {
+        add: (...c: string[]) => c.forEach((x) => classes.add(x)),
+        remove: (...c: string[]) => c.forEach((x) => classes.delete(x)),
+        toggle: (c: string, force?: boolean) => {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+      },
+      addEventListener: (ev, fn) => {
+        if (!el.listeners[ev]) el.listeners[ev] = [];
+        el.listeners[ev].push(fn);
+      },
+      appendChild: () => {},
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      getAttribute: (name) => (name in el.attrs ? el.attrs[name] : null),
+      setAttribute: (name, val) => {
+        el.attrs[name] = val;
+      },
+    };
+    return el;
+  }
+
+  // Create stub elements for every ID present in options.html
+  const elements = new Map<string, FakeEl>();
+  for (const m of optionsHtml.matchAll(/id="([^"]+)"/g)) {
+    const id = m[1];
+    elements.set(id, makeEl(id));
+  }
+  // Seed initial checking copy as present in options.html
+  elements.get('sidebarAuthStatus')!.textContent = 'Checking platform sessions…';
+  elements.get('sidebarKeyStatus')!.textContent = 'Checking local API key…';
+
+  const catInputs = ['nitpicking', 'rhetorical_attack', 'provocation', 'insult_abuse', 'sarcasm_mockery'].map((v) => {
+    const el = makeEl();
+    el.value = v;
+    el.checked = true;
+    return el;
+  });
+
+  const documentMock = {
+    title: '',
+    documentElement: { lang: 'en' },
+    getElementById: (id: string) => {
+      if (!elements.has(id)) elements.set(id, makeEl(id));
+      return elements.get(id)!;
+    },
+    querySelectorAll: (selector: string) => {
+      if (selector === 'input[name="cat"]') return catInputs;
+      if (selector === 'input[name="cat"]:checked') return catInputs.filter((c) => c.checked);
+      return [];
+    },
+    createElement: () => makeEl(),
+  };
+
+  const optionsSandbox: Record<string, unknown> = {
+    document: documentMock,
+    location: { hash: '#settings' },
+    navigator: { language: 'en-US' },
+    URL,
+    Blob: globalThis.Blob,
+    setTimeout: (fn: () => void) => {
+      void fn;
+      return 0;
+    },
+    clearTimeout,
+    console,
+    chrome: {
+      i18n: { getUILanguage: () => 'en-US' },
+      permissions: {
+        contains: async () => true,
+        request: async () => true,
+      },
+      runtime: {
+        sendMessage,
+      },
+    },
+  };
+  optionsSandbox.globalThis = optionsSandbox;
+  const ctx = vm.createContext(optionsSandbox);
+  vm.runInContext(i18nJs, ctx, { filename: 'i18n.js' });
+  vm.runInContext(optionsJs, ctx, { filename: 'options.js' });
+
+  // Wait for initial refreshState(true) async chain to finish
+  await new Promise((r) => setTimeout(r, 40));
+
+  const authStatus = elements.get('sidebarAuthStatus')!.textContent;
+  const keyStatus = elements.get('sidebarKeyStatus')!.textContent;
+  assert.equal(authStatus.includes('Checking'), false, `sidebarAuthStatus stuck on: ${authStatus}`);
+  assert.equal(keyStatus.includes('Checking'), false, `sidebarKeyStatus stuck on: ${keyStatus}`);
+  assert.ok(authStatus.includes('Weibo:'), `Expected hydrated Weibo status, got: ${authStatus}`);
+  assert.equal(elements.get('providerBaseUrlInput')!.value, 'https://generativelanguage.googleapis.com/v1beta');
+
+  // Now simulate user entering a BYOK API key and clicking Save
+  elements.get('apiKeyInput')!.value = 'my-local-byok-key-12345';
+  const form = elements.get('settingsForm')!;
+  const submitHandlers = form.listeners.submit || [];
+  assert.ok(submitHandlers.length > 0, 'settingsForm must attach a submit listener');
+  await submitHandlers[0]({ preventDefault: () => {} });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const saveMsg = elements.get('saveStatusMsg')!.textContent;
+  assert.ok(saveMsg.length > 0, 'saveStatusMsg must display saved confirmation');
+  assert.ok(
+    elements.get('sidebarKeyStatus')!.textContent.includes('Configured'),
+    `Expected sidebarKeyStatus to update after saving key, got: ${elements.get('sidebarKeyStatus')!.textContent}`,
+  );
+  const persisted = store.settings as {
+    apiKey: string;
+    decisionProvider: { providers: { gemini: { apiKey: string } } };
+  };
+  assert.equal(persisted.apiKey, 'my-local-byok-key-12345');
+  assert.equal(persisted.decisionProvider.providers.gemini.apiKey, 'my-local-byok-key-12345');
+});
+
+test('background.js onInstalled opens onboarding and toggles master switch based on skip vs configured provider', async () => {
+  const files = buildExtensionFiles();
+  const { sendMessage, createdTabs, triggerInstalled } = bootBackgroundSandbox(files);
+
+  await triggerInstalled({ reason: 'install' });
+  assert.equal(createdTabs.length, 1);
+  assert.equal(createdTabs[0].url, 'chrome-extension://test/options.html#onboarding');
+
+  const freshState = await sendMessage({ type: 'GET_STATE' });
+  assert.equal(freshState.ok, true);
+  assert.equal(freshState.onboardingCompleted, false);
+  assert.equal((freshState.settings as { enabled: boolean }).enabled, false);
+
+  // Skip provider setup -> master switch stays OFF
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    onboardingCompleted: true,
+    settings: {
+      enabled: false,
+      platforms: {
+        weibo: { enabled: true, mode: 'auto' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: true, mode: 'spare' },
+      },
+    },
+  });
+  const afterSkip = await sendMessage({ type: 'GET_STATE' });
+  assert.equal(afterSkip.onboardingCompleted, true);
+  assert.equal((afterSkip.settings as { enabled: boolean }).enabled, false);
+
+  // Configure provider with API key -> master switch turns ON
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    onboardingCompleted: true,
+    settings: {
+      enabled: true,
+      apiKey: 'gemini-user-local-key',
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: 'gemini-user-local-key',
+          },
+          openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', apiKey: '' },
+          jev: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', apiKey: '' },
+        },
+      },
+    },
+  });
+  const afterConfigured = await sendMessage({ type: 'GET_STATE' });
+  assert.equal(afterConfigured.onboardingCompleted, true);
+  assert.equal((afterConfigured.settings as { enabled: boolean }).enabled, true);
+  assert.equal((afterConfigured.settings as { apiKey: string }).apiKey, 'gemini-user-local-key');
+});
+
+test('background.js GET_POPUP_STATE is slim/non-blocking and Debug Mode exports sanitized logs with zero secret leaks', async () => {
+  const files = buildExtensionFiles();
+  const { sendMessage, store, getMetrics } = bootBackgroundSandbox(files);
+
+  // Seed 25 audit logs and a large queue + cached Jike token
+  store.jikeAccessToken = 'jike-secret-token-should-never-leak';
+  store.queue = Array.from({ length: 40 }, (_, i) => ({
+    id: `q_${i}`,
+    platform: 'weibo',
+    authorName: `user_${i}`,
+    text: `comment ${i}`,
+    status: 'pending',
+  }));
+  store.logs = Array.from({ length: 25 }, (_, i) => ({
+    id: `l_${i}`,
+    platform: 'weibo',
+    time: new Date().toISOString(),
+    authorName: `user_${i}`,
+    text: `log text ${i}`,
+    action: 'kept',
+  }));
+
+  // 1) GET_POPUP_STATE must NOT probe background tabs or hit network fetch, and must return slim payload
+  const popupRes = await sendMessage({ type: 'GET_POPUP_STATE' });
+  assert.equal(popupRes.ok, true);
+  assert.equal('queue' in popupRes, false, 'GET_POPUP_STATE must not transmit full queue');
+  assert.equal('potentialTrolls' in popupRes, false, 'GET_POPUP_STATE must not transmit potentialTrolls');
+  assert.equal((popupRes.logs as unknown[]).length, 8, 'GET_POPUP_STATE must cap logs to 8');
+  assert.equal(getMetrics().tabSendMessageCalls, 0, 'GET_POPUP_STATE must never block on tabs.sendMessage');
+  assert.equal(getMetrics().fetchCalls, 0, 'GET_POPUP_STATE must never block on network fetch');
+
+  // 2) With debugMode OFF by default, debugLogs remains empty
+  const offExport = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  assert.equal(offExport.ok, true);
+  assert.equal(offExport.count, 0);
+
+  // 3) Enable debugMode and store a secret-looking BYOK API key
+  const secretKey = 'AI' + 'zaSyTestSecretKeyNeverExport999';
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      debugMode: true,
+      apiKey: secretKey,
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: secretKey,
+          },
+          openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', apiKey: '' },
+          jev: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', apiKey: '' },
+        },
+      },
+    },
+  });
+
+  // Record a popup diagnostic entry that deliberately includes sensitive fields to test redaction
+  await sendMessage({
+    type: 'APPEND_DEBUG_LOG',
+    level: 'info',
+    source: 'popup',
+    event: 'popup.open',
+    durationMs: 12,
+    detail: {
+      renderedFromCache: true,
+      apiKey: secretKey,
+      error: `Leaked string ${secretKey} Bearer secretToken1234567890`,
+    },
+  });
+
+  const exported = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  assert.equal(exported.ok, true);
+  assert.ok((exported.count as number) >= 2, 'Expected settings.updated + popup.open debug entries');
+
+  const jsonStr = JSON.stringify(exported.report);
+  assert.equal(jsonStr.includes(secretKey), false, 'Exported debug JSON must never contain raw API key');
+  assert.equal(
+    jsonStr.includes('jike-secret-token-should-never-leak'),
+    false,
+    'Exported debug JSON must never contain Jike token',
+  );
+  assert.equal(
+    jsonStr.includes('secretToken1234567890'),
+    false,
+    'Exported debug JSON must redact Bearer tokens',
+  );
+  assert.ok(jsonStr.includes('"hasApiKey":true'), 'Exported debug JSON should report hasApiKey boolean');
+
+  // 4) Clear debug logs resets count to 0
+  const clearRes = await sendMessage({ type: 'CLEAR_DEBUG_LOGS' });
+  assert.equal(clearRes.ok, true);
+  const afterClear = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  assert.equal(afterClear.count, 0);
+});
+
+test('Weibo deletion uses destroyComment (no 404), handles code 100000, already-gone 20201, and clarifies 20203', async () => {
+  const files = buildExtensionFiles();
+  const seenRequests: Array<{ url: string; contentType: string; accept: string }> = [];
+  let mode: 'numeric_code' | 'already_gone' | 'not_owner_20203' = 'numeric_code';
+
+  const { sendMessage, store, dnrRulesAdded, getMetrics } = bootBackgroundSandbox(files, {
+    fetchHandler: async (url, init) => {
+      seenRequests.push({
+        url,
+        contentType: init?.headers?.['Content-Type'] || '',
+        accept: init?.headers?.Accept || '',
+      });
+      if (mode === 'numeric_code') {
+        if (init?.headers?.['Content-Type']?.includes('application/json')) {
+          return { ok: true, status: 200, json: async () => ({ ok: 0, msg: '参数错误' }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ code: 100000, msg: '删除成功' }) };
+      }
+      if (mode === 'already_gone') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: 0, error_code: 20201, msg: '评论不存在' }),
+        };
+      }
+      return {
+        ok: false,
+        status: 400,
+        json: async () => ({ ok: 0, error_code: 20203, msg: '不是您的评论(20203)' }),
+      };
+    },
+  });
+
+  await sendMessage({ type: 'UPDATE_SETTINGS', settings: { debugMode: true } });
+  store.queue = [
+    { id: 'c1', platform: 'weibo', authorName: 'UserA', text: 'snark 1', status: 'dry_run_flagged' },
+    { id: 'c2', platform: 'weibo', authorName: 'UserB', text: 'snark 2', status: 'dry_run_flagged' },
+    { id: 'c3', platform: 'weibo', authorName: 'UserC', text: 'snark 3', status: 'dry_run_flagged' },
+  ];
+
+  // Case 1: JSON fails -> form-urlencoded succeeds with numeric code 100000 on destroyComment
+  mode = 'numeric_code';
+  const r1 = await sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: [{ id: 'c1', platform: 'weibo' }],
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.deletedCount, 1);
+  assert.equal(getMetrics().tabSendMessageCalls, 0, 'Must never proxy Weibo delete through active tab');
+  assert.ok(seenRequests.every((r) => r.url === 'https://weibo.com/ajax/statuses/destroyComment'));
+  assert.ok(seenRequests.some((r) => r.contentType.includes('application/x-www-form-urlencoded')));
+
+  // Verify DNR rules are strictly scoped to the extension's own initiatorDomains (never intercept user web tabs)
+  assert.equal(dnrRulesAdded.length, 3);
+  for (const rule of dnrRulesAdded) {
+    assert.deepEqual(
+      Array.from(rule.condition.initiatorDomains || []),
+      ['mock_extension_id_troller_breaker'],
+      `DNR rule ${rule.id} must scope initiatorDomains strictly to extension ID`,
+    );
+  }
+  const jikeRule = dnrRulesAdded.find((r) => r.id === 1003)!;
+  assert.equal(jikeRule.condition.urlFilter, '||api.ruguoapp.com/');
+
+  // Case 2: Comment already auto-deleted by Weibo (error_code 20201 / 评论不存在) -> idempotent success
+  mode = 'already_gone';
+  const r2 = await sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: [{ id: 'c2', platform: 'weibo' }],
+  });
+  assert.equal(r2.ok, true, 'Already-deleted Weibo comment should be treated as idempotent deleted');
+  assert.equal(r2.deletedCount, 1);
+
+  // Case 3: Weibo 20203 (不是您的评论) surfaces clear explanation and logs weibo.delete_failed
+  mode = 'not_owner_20203';
+  const r3 = await sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: [{ id: 'c3', platform: 'weibo' }],
+  });
+  assert.equal(r3.ok, false);
+  const errs = r3.errors as string[];
+  assert.ok(errs[0].includes('不是您的评论'), `Expected 20203 message, got: ${errs[0]}`);
+  assert.ok(errs[0].includes('自己原博下的评论'), `Expected clear guidance for 20203, got: ${errs[0]}`);
+
+  const debugRes = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  const entries = (debugRes.report as { entries: Array<{ event: string }> }).entries;
+  assert.ok(entries.some((e) => e.event === 'weibo.delete_ok'));
+  assert.ok(entries.some((e) => e.event === 'weibo.delete_failed'));
+  assert.ok(entries.some((e) => e.event === 'action.enforce_err'));
+});
+
+test('Jike 401 refreshes expired token via stored localStorage refreshToken and rotates both tokens without leaking', async () => {
+  const files = buildExtensionFiles();
+  let notifCalls = 0;
+  let refreshCalled = false;
+
+  const { sendMessage, store, getMetrics } = bootBackgroundSandbox(files, {
+    cookiesHandler: () => [],
+    fetchHandler: async (url, init) => {
+      if (url.includes('app_auth_tokens.refresh')) {
+        refreshCalled = true;
+        assert.equal(init?.headers?.['x-jike-refresh-token'], 'jike_localstorage_refresh_secret_123');
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (k) =>
+              k === 'x-jike-access-token'
+                ? 'jike_brand_new_access_token_999'
+                : k === 'x-jike-refresh-token'
+                  ? 'jike_rotated_refresh_token_888'
+                  : null,
+          },
+          json: async () => ({ success: true }),
+        };
+      }
+      if (url.includes('notifications/list')) {
+        notifCalls += 1;
+        if (init?.headers?.['x-jike-access-token'] === 'jike_stale_expired_token_111') {
+          return { ok: false, status: 401, json: async () => ({}) };
+        }
+        return { ok: true, status: 200, json: async () => ({ data: [] }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+
+  // Simulate passive content.js sending captured access + refresh tokens from web.okjike.com localStorage
+  const capRes = await sendMessage({
+    type: 'JIKE_TOKEN_CAPTURED',
+    token: 'jike_stale_expired_token_111',
+    refreshToken: 'jike_localstorage_refresh_secret_123',
+  });
+  assert.equal(capRes.ok, true);
+  assert.equal(store.jikeRefreshToken, 'jike_localstorage_refresh_secret_123');
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      debugMode: true,
+      platforms: {
+        weibo: { enabled: false, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: true, mode: 'spare' },
+      },
+    },
+  });
+
+  const pullRes = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: false });
+  assert.equal(pullRes.ok, true);
+  assert.equal(getMetrics().tabSendMessageCalls, 0, 'Must never proxy Jike polling through active tab');
+  assert.equal(refreshCalled, true, 'Must call app_auth_tokens.refresh on HTTP 401 using stored refreshToken');
+  assert.equal(notifCalls, 2, 'Must retry notifications/list with refreshed token');
+  assert.equal(store.jikeAccessToken, 'jike_brand_new_access_token_999');
+  assert.equal(store.jikeRefreshToken, 'jike_rotated_refresh_token_888');
+  assert.equal((pullRes.platformErrors as Record<string, string | null>).jike, null);
+
+  const debugRes = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  const jsonStr = JSON.stringify(debugRes.report);
+  assert.ok(jsonStr.includes('jike.token_refresh'));
+  assert.equal(jsonStr.includes('jike_brand_new_access_token_999'), false, 'Never leak refreshed Jike token');
+  assert.equal(jsonStr.includes('jike_localstorage_refresh_secret_123'), false, 'Never leak Jike refresh token');
+  assert.equal(jsonStr.includes('jike_rotated_refresh_token_888'), false, 'Never leak rotated Jike refresh token');
+});
+
+test('background.js prioritizes gemini-decision-2, auto-falls back to gemini-decision-1 on quota limit, caches cooldown, and resets on UPDATE_SETTINGS', async () => {
+  const files = buildExtensionFiles();
+  const calledModels: string[] = [];
+  let decision2QuotaExhausted = true;
+
+  const mockDecisionBody = (model: string) => ({
+    answers: {
+      is_unfriendly: { noul: 0.91, confidence: 0.9 },
+      unfriendly_category: {
+        choice: 'sarcasm_mockery',
+        confidence: 0.88,
+        probabilities: { friendly: 0.05, sarcasm_mockery: 0.88, insult_abuse: 0.07 },
+      },
+      hostility_level: {
+        score: 2.3,
+        confidence: 0.85,
+        probabilities: { '0': 0.02, '1': 0.1, '2': 0.58, '3': 0.3 },
+        legend: {},
+      },
+    },
+    model,
+  });
+
+  const { sendMessage } = bootBackgroundSandbox(files, {
+    fetchHandler: async (url, init) => {
+      assert.ok(url.includes('/decisions'), `Expected Gemini Decisions URL, got: ${url}`);
+      const payload = JSON.parse(init?.body || '{}') as { model?: string };
+      const reqModel = String(payload.model || '');
+      calledModels.push(reqModel);
+      if (reqModel === 'gemini-decision-2' && decision2QuotaExhausted) {
+        return {
+          ok: false,
+          status: 429,
+          json: async () => ({
+            error: {
+              code: 429,
+              status: 'RESOURCE_EXHAUSTED',
+              message: 'Quota exceeded for gemini-decision-2',
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => mockDecisionBody(reqModel),
+      };
+    },
+  });
+
+  // Enable Gemini with default model (gemini-decision-2) + debugMode
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      debugMode: true,
+      apiKey: 'local-test-key-decision',
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: 'local-test-key-decision',
+          },
+          openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', apiKey: '' },
+          jev: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', apiKey: '' },
+        },
+      },
+    },
+  });
+
+  // 1) First verify hits gemini-decision-2 (429) -> automatically falls back to gemini-decision-1 (200)
+  const v1 = await sendMessage({
+    type: 'VERIFY_CUSTOM_COMMENT',
+    platform: 'weibo',
+    authorName: '路人甲',
+    text: '就这水平还发长文？',
+    postExcerpt: '原博',
+  });
+  assert.equal(v1.ok, true, `Expected fallback verify to succeed, got: ${String(v1.error || '')}`);
+  assert.deepEqual(calledModels, ['gemini-decision-2', 'gemini-decision-1']);
+  assert.equal((v1.decision as { model: string }).model, 'gemini-decision-1');
+  assert.equal((v1.decision as { fallbackFromModel?: string }).fallbackFromModel, 'gemini-decision-2');
+
+  // Verify Debug Mode logged ai.model_fallback
+  const debugRes = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  const entries = (debugRes.report as { entries: Array<{ event: string }> }).entries;
+  assert.ok(entries.some((e) => e.event === 'ai.model_fallback'), 'Expected ai.model_fallback debug log');
+
+  // 2) Immediate second verify uses 15-min cooldown cache -> calls gemini-decision-1 directly (no wasted 429)
+  calledModels.length = 0;
+  const v2 = await sendMessage({
+    type: 'VERIFY_CUSTOM_COMMENT',
+    platform: 'weibo',
+    authorName: '路人乙',
+    text: '笑死人了',
+    postExcerpt: '原博',
+  });
+  assert.equal(v2.ok, true);
+  assert.deepEqual(calledModels, ['gemini-decision-1']);
+  assert.equal((v2.decision as { model: string }).model, 'gemini-decision-1');
+
+  // 3) TEST_API_KEY bypasses cooldown to re-probe gemini-decision-2 first
+  calledModels.length = 0;
+  decision2QuotaExhausted = false;
+  const testKeyRes = await sendMessage({
+    type: 'TEST_API_KEY',
+    providerId: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-decision-2',
+    apiKey: 'local-test-key-decision',
+  });
+  assert.equal(testKeyRes.ok, true);
+  assert.deepEqual(calledModels, ['gemini-decision-2']);
+  assert.equal(testKeyRes.model, 'gemini-decision-2');
+
+  // 4) UPDATE_SETTINGS resets cooldown so normal VERIFY_COMMENT resumes gemini-decision-2 first
+  calledModels.length = 0;
+  await sendMessage({ type: 'UPDATE_SETTINGS', settings: { debugMode: true } });
+  const v3 = await sendMessage({
+    type: 'VERIFY_CUSTOM_COMMENT',
+    platform: 'weibo',
+    authorName: '路人丙',
+    text: '你懂什么呀',
+    postExcerpt: '原博',
+  });
+  assert.equal(v3.ok, true);
+  assert.deepEqual(calledModels, ['gemini-decision-2']);
+  assert.equal((v3.decision as { model: string }).model, 'gemini-decision-2');
+});
+
+test('generateShieldIconPng emits valid PNG signatures for 16, 48, and 128px icons', () => {
+  const pngMagic = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  for (const size of [16, 48, 128]) {
+    const buf = generateShieldIconPng(size);
+    assert.ok(buf.length > 64);
+    assert.equal(buf.subarray(0, 8).equals(pngMagic), true);
+    assert.equal(buf.readUInt32BE(16), size);
+    assert.equal(buf.readUInt32BE(20), size);
+  }
+});

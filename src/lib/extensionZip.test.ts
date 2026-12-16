@@ -1,0 +1,129 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import JSZip from 'jszip';
+import {
+  buildClientExtensionZipBlob,
+  buildClientExtensionZipBytes,
+  normalizeExtensionPolicy,
+  parsePolicyPayload,
+} from './clientExtensionZip';
+import { buildExtensionZipBuffer } from './extensionZip';
+import { generateShieldIconPng } from './pngIcon';
+
+test('parsePolicyPayload safely handles objects, JSON strings, and invalid inputs', () => {
+  assert.equal(parsePolicyPayload(undefined), undefined);
+  assert.equal(parsePolicyPayload(''), undefined);
+  assert.equal(parsePolicyPayload('{bad-json'), undefined);
+  assert.equal(parsePolicyPayload('[1,2,3]'), undefined);
+
+  const parsed = parsePolicyPayload('{"unfriendlyThreshold":0.82,"language":"en"}');
+  assert.equal(parsed?.unfriendlyThreshold, 0.82);
+  assert.equal(parsed?.language, 'en');
+
+  const obj = { pollIntervalMinutes: 10 };
+  assert.deepEqual(parsePolicyPayload(obj), obj);
+});
+
+test('buildExtensionZipBuffer builds a valid Chrome extension archive with icons and parsed policy', async () => {
+  const parsed = parsePolicyPayload(
+    JSON.stringify({
+      language: 'en',
+      unfriendlyThreshold: 0.85,
+      platforms: {
+        weibo: { enabled: true, mode: 'spare' },
+        x: { enabled: false, mode: 'auto' },
+        jike: { enabled: true, mode: 'auto' },
+      },
+    }),
+  );
+  const normalized = normalizeExtensionPolicy(parsed);
+  assert.equal(normalized.language, 'en');
+  assert.equal(normalized.unfriendlyThreshold, 0.85);
+  assert.equal(normalized.dryRun, true);
+
+  const zipBuf = await buildExtensionZipBuffer(parsed);
+  assert.ok(Buffer.isBuffer(zipBuf));
+  assert.ok(zipBuf.length > 10_000);
+
+  const loaded = await JSZip.loadAsync(zipBuf);
+  assert.ok(loaded.file('manifest.json'), 'manifest.json missing from zip');
+  assert.ok(loaded.file('background.js'), 'background.js missing from zip');
+  assert.ok(loaded.file('icons/icon16.png'), 'icons/icon16.png missing from zip');
+  assert.ok(loaded.file('icons/icon48.png'), 'icons/icon48.png missing from zip');
+  assert.ok(loaded.file('icons/icon128.png'), 'icons/icon128.png missing from zip');
+
+  const bgText = await loaded.file('background.js')!.async('string');
+  assert.ok(bgText.includes('"language": "en"'));
+  assert.ok(bgText.includes('"unfriendlyThreshold": 0.85'));
+});
+
+test('buildClientExtensionZipBytes and buildClientExtensionZipBlob package complete extension locally without server roundtrips', async () => {
+  const policyPatch = {
+    language: 'zh' as const,
+    unfriendlyThreshold: 0.77,
+    pollIntervalMinutes: 10,
+  };
+  const bytes = await buildClientExtensionZipBytes(policyPatch);
+  assert.ok(bytes instanceof Uint8Array);
+  assert.ok(bytes.byteLength > 10_000);
+
+  const loaded = await JSZip.loadAsync(bytes);
+  const fileEntries = Object.values(loaded.files).filter((entry) => !entry.dir);
+  assert.equal(fileEntries.length, 16, 'Expected 13 source files + 3 PNG icons in client ZIP');
+  assert.ok(loaded.file('manifest.json'));
+  assert.ok(loaded.file('background.js'));
+  assert.ok(loaded.file('icons/icon16.png'));
+  assert.ok(loaded.file('icons/icon48.png'));
+  assert.ok(loaded.file('icons/icon128.png'));
+
+  // Verify bundled PNG icon matches the pre-rendered asset bytes
+  const icon128 = await loaded.file('icons/icon128.png')!.async('uint8array');
+  const expected128 = generateShieldIconPng(128);
+  assert.deepEqual(Buffer.from(icon128), expected128);
+
+  const bgText = await loaded.file('background.js')!.async('string');
+  assert.ok(bgText.includes('"unfriendlyThreshold": 0.77'));
+  assert.ok(bgText.includes('"pollIntervalMinutes": 10'));
+
+  const manifestObj = JSON.parse(await loaded.file('manifest.json')!.async('string'));
+  assert.equal(manifestObj.version, '1.0.0');
+
+  const blob = await buildClientExtensionZipBlob(policyPatch);
+  assert.equal(blob.type, 'application/zip');
+  assert.ok(blob.size > 10_000);
+});
+
+test('CWS v1.0.0 launch kit documents, character limits, and bundled 128px icon are publish-ready', async () => {
+  const {
+    CWS_KIT_VERSION,
+    CWS_LAUNCH_KIT,
+    buildCwsPermissionsAndReviewerMarkdown,
+    buildCwsStoreListingMarkdown,
+    getCwsStoreIconBlob,
+  } = await import('./cwsLaunchKit');
+
+  assert.equal(CWS_KIT_VERSION, '1.0.0');
+  assert.equal(CWS_LAUNCH_KIT.version, '1.0.0');
+  assert.ok(CWS_LAUNCH_KIT.listing.zh.name.length <= 75);
+  assert.ok(CWS_LAUNCH_KIT.listing.en.name.length <= 75);
+  assert.ok(CWS_LAUNCH_KIT.listing.zh.summary.length <= 132);
+  assert.ok(CWS_LAUNCH_KIT.listing.en.summary.length <= 132);
+
+  const listingMd = buildCwsStoreListingMarkdown();
+  assert.ok(listingMd.includes('v1.0.0'));
+  assert.ok(listingMd.includes('screenshot-1-queue-1280x800.png'));
+  assert.equal(listingMd.includes('3.4'), false);
+  assert.equal(listingMd.includes('3.5'), false);
+
+  const permMd = buildCwsPermissionsAndReviewerMarkdown();
+  assert.ok(permMd.includes('initiatorDomains'));
+  assert.ok(permMd.includes('Instructions for Reviewers'));
+  assert.equal(permMd.includes('3.4'), false);
+
+  const iconBlob = getCwsStoreIconBlob();
+  assert.equal(iconBlob.type, 'image/png');
+  const iconBuf = Buffer.from(await iconBlob.arrayBuffer());
+  assert.equal(iconBuf.readUInt32BE(16), 128);
+  assert.equal(iconBuf.readUInt32BE(20), 128);
+});
+

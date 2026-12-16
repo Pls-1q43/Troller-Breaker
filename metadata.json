@@ -1,0 +1,6 @@
+{
+  "name": "清评卫士 · 微博评论自动净化 Chrome 插件",
+  "description": "持续监测当前 Chrome 登录微博账号收到的新评论，基于 Gemini Decision 模型精准识别挑刺、反问、挑衅、辱骂与讽刺等不友善评论并自动删除。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
