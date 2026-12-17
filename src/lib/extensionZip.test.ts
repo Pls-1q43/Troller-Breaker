@@ -158,6 +158,11 @@ test('CWS v1.0.0 launch kit documents, character limits, and bundled 128px icon 
   assert.ok(indexHtml.includes('duplicate AI API calls'));
   assert.ok(indexHtml.includes('$0.35–$0.45'));
   assert.ok(indexHtml.includes('$0.042'));
+  const cwsUrl =
+    'https://chromewebstore.google.com/detail/%E5%96%B7%E5%AD%90%E6%9D%80%E6%89%8B-troller-breaker-%E5%BE%AE%E5%8D%9A-x/dcgcpiagkpfdjhgnapdakibgbfbedhlg';
+  assert.ok(indexHtml.includes(`href="${cwsUrl}" id="nav-install-link"`));
+  assert.ok(indexHtml.includes(`href="${cwsUrl}" id="hero-install-link"`));
+  assert.ok(indexHtml.includes(`href="${cwsUrl}" id="cws-install-link"`));
 
   const docsIcon = fs.readFileSync('docs/icon.png');
   assert.equal(docsIcon.readUInt32BE(16), 128);
