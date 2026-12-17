@@ -156,6 +156,8 @@ test('CWS v1.0.0 launch kit documents, character limits, and bundled 128px icon 
   assert.equal(indexHtml.includes('完全在本地运行'), false);
   assert.ok(indexHtml.includes('队列操作冲突'));
   assert.ok(indexHtml.includes('duplicate AI API calls'));
+  assert.ok(indexHtml.includes('$0.35–$0.45'));
+  assert.ok(indexHtml.includes('$0.042'));
 
   const docsIcon = fs.readFileSync('docs/icon.png');
   assert.equal(docsIcon.readUInt32BE(16), 128);
