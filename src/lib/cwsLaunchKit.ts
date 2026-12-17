@@ -182,7 +182,7 @@ X: https://x.com/JeffreyCalm`,
       permission: 'host_permissions',
       scope: 'Platform & built-in AI endpoints',
       justification:
-        'Platform hosts (weibo.com, www.weibo.com, x.com, twitter.com, web.okjike.com, api.ruguoapp.com, www.threads.com, www.threads.net) are required to fetch received replies and execute user-approved moderation actions. AI provider hosts (generativelanguage.googleapis.com, api.openai.com, api.typesafe.ai) allow direct BYOK classification requests without any developer proxy server.',
+        'Platform hosts (weibo.com, www.weibo.com, x.com, twitter.com, web.okjike.com, api.ruguoapp.com, *.threads.com, *.threads.net, and Threads official static bundle host static.cdninstagram.com for resolving dynamic GraphQL moderation IDs) are required to fetch received replies and execute user-approved moderation actions. AI provider hosts (generativelanguage.googleapis.com, api.openai.com, api.typesafe.ai) allow direct BYOK classification requests without any developer proxy server.',
     },
     {
       permission: 'optional_host_permissions',
@@ -294,13 +294,17 @@ jobs:
           files: troller-breaker-chrome-ext.zip
 
       - name: Upload & Publish to Chrome Web Store (when CWS secrets configured)
-        if: \${{ secrets.CWS_EXTENSION_ID != '' && secrets.CWS_REFRESH_TOKEN != '' }}
-        run: npx --yes chrome-webstore-upload-cli upload --source troller-breaker-chrome-ext.zip --auto-publish
         env:
           EXTENSION_ID: \${{ secrets.CWS_EXTENSION_ID }}
           CLIENT_ID: \${{ secrets.CWS_CLIENT_ID }}
           CLIENT_SECRET: \${{ secrets.CWS_CLIENT_SECRET }}
           REFRESH_TOKEN: \${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          if [ -z "\$EXTENSION_ID" ] || [ -z "\$CLIENT_ID" ] || [ -z "\$CLIENT_SECRET" ] || [ -z "\$REFRESH_TOKEN" ]; then
+            echo "CWS secrets not fully configured; skipping Chrome Web Store upload."
+            exit 0
+          fi
+          npx --yes chrome-webstore-upload-cli upload --source troller-breaker-chrome-ext.zip --auto-publish
 `,
   firstTimeSteps: [
     {

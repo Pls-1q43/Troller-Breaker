@@ -181,5 +181,18 @@ test('CWS v1.1.0 launch kit documents, character limits, and bundled 128px icon 
   assert.equal(docsIcon.readUInt32BE(16), 128);
   assert.equal(docsIcon.readUInt32BE(20), 128);
   assert.ok(fs.existsSync('docs/.nojekyll'));
+
+  const workflowYaml = fs.readFileSync('.github/workflows/cws-publish.yml', 'utf8');
+  assert.equal(
+    /^\s*if:.*secrets\./m.test(workflowYaml),
+    false,
+    'GitHub Actions step if: must not reference secrets context directly',
+  );
+  assert.equal(
+    /^\s*if:.*secrets\./m.test(CWS_LAUNCH_KIT.githubActionsYaml),
+    false,
+    'CWS_LAUNCH_KIT.githubActionsYaml must not reference secrets context in if:',
+  );
+  assert.equal(workflowYaml.trim(), CWS_LAUNCH_KIT.githubActionsYaml.trim());
 });
 

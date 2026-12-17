@@ -63,8 +63,9 @@ export function buildExtensionFiles(
         'https://twitter.com/*',
         'https://web.okjike.com/*',
         'https://api.ruguoapp.com/*',
-        'https://www.threads.com/*',
-        'https://www.threads.net/*',
+        'https://*.threads.com/*',
+        'https://*.threads.net/*',
+        'https://static.cdninstagram.com/*',
         'https://generativelanguage.googleapis.com/*',
         'https://api.openai.com/*',
         'https://api.typesafe.ai/*',
@@ -228,11 +229,16 @@ const JIKE_MUTE_ENDPOINTS = [
 // Threads Web (Barcelona) 公开 App ID（非私密凭证，真实鉴权依赖浏览器 sessionid + csrftoken Cookie）
 const THREADS_WEB_APP_ID = '238260118697367';
 const THREADS_WEB_ASBD_ID = '129477';
-const THREADS_RECEIVED_REPLY_ENDPOINTS = [
-  'https://www.threads.com/api/v1/text_feed/text_app_inbox/?feed_type=replies',
-  'https://www.threads.com/api/v1/news/inbox/?mark_as_seen=false',
-  'https://www.threads.net/api/v1/text_feed/text_app_inbox/?feed_type=replies',
-];
+let threadsRuntimeCache = {
+  origin: 'https://www.threads.com',
+  fbDtsg: '',
+  lsd: '',
+  rev: '',
+  viewerUsername: '',
+  viewerPk: '',
+  lastHtml: '',
+  fetchedAt: 0,
+};
 
 const DEFAULT_SETTINGS = ${defaultSettingsJson};
 
@@ -540,7 +546,7 @@ async function ensurePlatformHeaderRules() {
       ? { initiatorDomains: [chrome.runtime.id] }
       : {};
     await chrome.declarativeNetRequest.updateDynamicRules({
-      removeRuleIds: [1001, 1002, 1003, 1004, 1005],
+      removeRuleIds: [1001, 1002, 1003, 1004, 1005, 1006, 1007],
       addRules: [
         {
           id: 1001,
@@ -554,7 +560,7 @@ async function ensurePlatformHeaderRules() {
           },
           condition: {
             urlFilter: '||weibo.com/ajax/',
-            resourceTypes: ['xmlhttprequest', 'other', 'sub_resource'],
+            resourceTypes: ['xmlhttprequest', 'other'],
             ...initiatorCondition,
           },
         },
@@ -570,7 +576,7 @@ async function ensurePlatformHeaderRules() {
           },
           condition: {
             urlFilter: '||x.com/i/api/',
-            resourceTypes: ['xmlhttprequest', 'other', 'sub_resource'],
+            resourceTypes: ['xmlhttprequest', 'other'],
             ...initiatorCondition,
           },
         },
@@ -586,7 +592,7 @@ async function ensurePlatformHeaderRules() {
           },
           condition: {
             urlFilter: '||api.ruguoapp.com/',
-            resourceTypes: ['xmlhttprequest', 'other', 'sub_resource'],
+            resourceTypes: ['xmlhttprequest', 'other'],
             ...initiatorCondition,
           },
         },
@@ -602,7 +608,7 @@ async function ensurePlatformHeaderRules() {
           },
           condition: {
             urlFilter: '||threads.com/api/',
-            resourceTypes: ['xmlhttprequest', 'other', 'sub_resource'],
+            resourceTypes: ['xmlhttprequest', 'other'],
             ...initiatorCondition,
           },
         },
@@ -618,7 +624,45 @@ async function ensurePlatformHeaderRules() {
           },
           condition: {
             urlFilter: '||threads.net/api/',
-            resourceTypes: ['xmlhttprequest', 'other', 'sub_resource'],
+            resourceTypes: ['xmlhttprequest', 'other'],
+            ...initiatorCondition,
+          },
+        },
+        {
+          id: 1006,
+          priority: 1,
+          action: {
+            type: 'modifyHeaders',
+            requestHeaders: [
+              { header: 'Referer', operation: 'set', value: 'https://www.threads.com/' },
+              { header: 'Sec-Fetch-Dest', operation: 'set', value: 'document' },
+              { header: 'Sec-Fetch-Mode', operation: 'set', value: 'navigate' },
+              { header: 'Sec-Fetch-Site', operation: 'set', value: 'same-origin' },
+              { header: 'Sec-Fetch-User', operation: 'set', value: '?1' },
+            ],
+          },
+          condition: {
+            urlFilter: '||threads.com/activity',
+            resourceTypes: ['xmlhttprequest', 'other'],
+            ...initiatorCondition,
+          },
+        },
+        {
+          id: 1007,
+          priority: 1,
+          action: {
+            type: 'modifyHeaders',
+            requestHeaders: [
+              { header: 'Referer', operation: 'set', value: 'https://www.threads.net/' },
+              { header: 'Sec-Fetch-Dest', operation: 'set', value: 'document' },
+              { header: 'Sec-Fetch-Mode', operation: 'set', value: 'navigate' },
+              { header: 'Sec-Fetch-Site', operation: 'set', value: 'same-origin' },
+              { header: 'Sec-Fetch-User', operation: 'set', value: '?1' },
+            ],
+          },
+          condition: {
+            urlFilter: '||threads.net/activity',
+            resourceTypes: ['xmlhttprequest', 'other'],
             ...initiatorCondition,
           },
         },
@@ -830,26 +874,82 @@ async function getJikeSession(cachedToken, cachedSelf, opts = {}) {
   return { loggedIn: Boolean(token), token, selfUid, selfName };
 }
 
+async function collectThreadsCookies() {
+  const queries = [
+    { url: 'https://www.threads.com/' },
+    { url: 'https://threads.com/' },
+    { url: 'https://www.threads.net/' },
+    { url: 'https://threads.net/' },
+    { domain: 'threads.com' },
+    { domain: 'threads.net' },
+    { domain: 'threads.com', name: 'sessionid' },
+    { domain: 'threads.com', name: 'csrftoken' },
+    { domain: 'threads.com', name: 'ds_user_id' },
+    { domain: 'threads.net', name: 'sessionid' },
+    { domain: 'threads.net', name: 'csrftoken' },
+    { domain: 'threads.net', name: 'ds_user_id' },
+  ];
+  const batches = await Promise.all(
+    queries.map((q) => chrome.cookies.getAll(q).catch(() => [])),
+  );
+  const all = [];
+  const seen = new Set();
+  for (const list of batches) {
+    if (!Array.isArray(list)) continue;
+    for (const c of list) {
+      if (!c || !c.name || !c.value) continue;
+      const key = \`\${c.domain || ''}::\${c.name}::\${c.value.slice(0, 8)}\`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      all.push(c);
+    }
+  }
+  return all;
+}
+
 async function getThreadsSession(cachedSelf, opts = {}) {
-  const [sessCom, csrfCom, uidCom, sessNet, csrfNet, uidNet] = await Promise.all([
-    chrome.cookies.getAll({ domain: 'threads.com', name: 'sessionid' }),
-    chrome.cookies.getAll({ domain: 'threads.com', name: 'csrftoken' }),
-    chrome.cookies.getAll({ domain: 'threads.com', name: 'ds_user_id' }),
-    chrome.cookies.getAll({ domain: 'threads.net', name: 'sessionid' }),
-    chrome.cookies.getAll({ domain: 'threads.net', name: 'csrftoken' }),
-    chrome.cookies.getAll({ domain: 'threads.net', name: 'ds_user_id' }),
-  ]);
-  const sessionid = [...sessCom, ...sessNet].find((c) => c.value && c.value.length > 6)?.value || '';
-  const csrftoken = [...csrfCom, ...csrfNet].find((c) => c.value)?.value || '';
-  const dsUserId = [...uidCom, ...uidNet].find((c) => c.value)?.value || '';
+  const cookies = await collectThreadsCookies();
+  const findCookie = (name, minLen = 1) => {
+    const comMatch = cookies.find(
+      (c) => c.name === name && c.value.length >= minLen && String(c.domain || '').includes('threads.com'),
+    );
+    if (comMatch) return comMatch;
+    return cookies.find((c) => c.name === name && c.value.length >= minLen) || null;
+  };
+
+  const sessionCookie = findCookie('sessionid', 6);
+  const csrfCookie = findCookie('csrftoken', 1);
+  const uidCookie = findCookie('ds_user_id', 1);
+
+  const sessionid = sessionCookie?.value || '';
+  const csrftoken = csrfCookie?.value || '';
+  const dsUserId = uidCookie?.value || '';
+  const baseOrigin =
+    sessionCookie && String(sessionCookie.domain || '').includes('threads.net') && !String(sessionCookie.domain || '').includes('threads.com')
+      ? 'https://www.threads.net'
+      : 'https://www.threads.com';
   const selfUid = String(dsUserId || cachedSelf?.uid || '').trim();
   let selfName = String(cachedSelf?.name || '').trim();
+  const loggedIn = Boolean(sessionid && (csrftoken || dsUserId));
 
-  if (!opts.skipNetworkProbe && sessionid && csrftoken && !selfName) {
+  appendDebugLog('info', 'threads', 'threads.session_check', {
+    loggedIn,
+    hasSessionId: Boolean(sessionid),
+    hasCsrfToken: Boolean(csrftoken),
+    hasDsUserId: Boolean(dsUserId),
+    baseOrigin,
+    detectedKeys: Array.from(new Set(cookies.map((c) => c.name))).sort().slice(0, 20),
+  });
+
+  if (!selfName && threadsRuntimeCache.viewerUsername) {
+    selfName = threadsRuntimeCache.viewerUsername;
+  }
+
+  if (!opts.skipNetworkProbe && loggedIn && csrftoken && !selfName) {
     try {
       await ensurePlatformHeaderRules();
       const res = await fetchJsonWithTimeout(
-        'https://www.threads.com/api/v1/accounts/current_user/?edit=true',
+        \`\${baseOrigin}/api/v1/accounts/current_user/?edit=true\`,
         {
           method: 'GET',
           credentials: 'include',
@@ -872,11 +972,30 @@ async function getThreadsSession(cachedSelf, opts = {}) {
   }
 
   return {
-    loggedIn: Boolean(sessionid && csrftoken),
+    loggedIn,
     csrftoken,
+    baseOrigin,
     selfUid,
     selfName,
   };
+}
+
+async function ensureThreadsCsrfToken(session) {
+  if (session.csrftoken) return session.csrftoken;
+  const origin = session.baseOrigin || 'https://www.threads.com';
+  try {
+    const res = await fetch(\`\${origin}/\`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+    const html = await res.text().catch(() => '');
+    const m = html.match(/"csrf_token"\\s*:\\s*"([^"]+)"/);
+    if (m && m[1]) return m[1];
+  } catch {
+    // fall through to re-check cookies
+  }
+  const refreshed = await getThreadsSession(null, { skipNetworkProbe: true });
+  return refreshed.csrftoken || '';
 }
 
 async function getAllPlatformAuth(cachedJikeToken, cachedSelfAccounts, opts = {}) {
@@ -1605,191 +1724,664 @@ function normalizeThreadsTsMs(raw, fallbackMs) {
   return fallbackMs;
 }
 
+function computeMetaJazoest(token) {
+  const s = String(token || '');
+  let sum = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    sum += s.charCodeAt(i);
+  }
+  return '2' + String(sum);
+}
+
 function isThreadsHideSuccess(data) {
   if (!data || typeof data !== 'object') return false;
+  if (Array.isArray(data.errors) && data.errors.length > 0) return false;
   if (String(data.status || '').toLowerCase() === 'ok') return true;
   if (data.ok === true || data.hidden === true || data.hide_for_everyone === true) return true;
-  if (data.data && (data.data.xdt_hide_reply_for_everyone === true || data.data.hide_reply === true)) {
-    return true;
+  if (data.data && typeof data.data === 'object') {
+    const vals = Object.values(data.data);
+    if (
+      vals.some(
+        (v) =>
+          v === true ||
+          (v &&
+            typeof v === 'object' &&
+            (v.is_hidden === true ||
+              v.hidden === true ||
+              v.status === 'ok' ||
+              v.success === true ||
+              v.id ||
+              v.pk ||
+              v.media)),
+      )
+    ) {
+      return true;
+    }
   }
   return false;
 }
 
 function isThreadsAlreadyHidden(data) {
   if (!data || typeof data !== 'object') return false;
-  const msg = String(data.message || data.error || data.error_message || '');
+  const errMsgs = Array.isArray(data.errors)
+    ? data.errors.map((e) => String(e?.message || e?.summary || e?.description || '')).join(' ')
+    : '';
+  const msg = String(data.message || data.error || data.error_message || '') + ' ' + errMsgs;
   return /already\\s*hidden|已隐藏|not\\s*found|does\\s*not\\s*exist/i.test(msg);
+}
+
+function parseThreadsHtmlPage(html) {
+  const raw = String(html || '');
+  const dtsgMatch =
+    raw.match(/"DTSGInitialData",\\[\\],\\{"token":"([^"]+)"/) ||
+    raw.match(/"DTSGInitData",\\[\\],\\{"token":"([^"]+)"/) ||
+    raw.match(/"fb_dtsg"\\s*:\\s*"([^"]+)"/);
+  const lsdMatch =
+    raw.match(/"LSD",\\[\\],\\{"token":"([^"]+)"/) ||
+    raw.match(/"lsd"\\s*:\\s*"([^"]+)"/);
+  const revMatch =
+    raw.match(/"server_revision":(\\d+)/) ||
+    raw.match(/"client_revision":(\\d+)/);
+  const viewerUserMatch = raw.match(/"viewer":\\{[^}]{0,400}"username":"([^"]+)"/);
+  const viewerPkMatch = raw.match(/"viewer":\\{[^}]{0,400}"(?:pk|id)":"(\\d+)"/);
+
+  const jsonBlocks = [];
+  const preloaders = [];
+  const scriptRe = /<script[^>]*type="application\\/json"[^>]*>([\\s\\S]*?)<\\/script>/gi;
+  let m;
+  while ((m = scriptRe.exec(raw)) !== null) {
+    const body = m[1]?.trim();
+    if (!body || body.length < 2) continue;
+    try {
+      const parsed = JSON.parse(body);
+      jsonBlocks.push(parsed);
+    } catch {
+      // skip non-JSON or truncated script block
+    }
+  }
+
+  function findPreloaders(node, depth) {
+    if (!node || typeof node !== 'object' || depth > 10) return;
+    if (Array.isArray(node)) {
+      if (
+        node[0] === 'RelayPrefetchedStreamCache' &&
+        node[1] === 'next' &&
+        Array.isArray(node[3]) &&
+        typeof node[3][0] === 'string' &&
+        node[3][1]?.__bbox?.result?.data
+      ) {
+        preloaders.push({
+          name: node[3][0],
+          data: node[3][1].__bbox.result.data,
+        });
+        return;
+      }
+      for (const child of node) findPreloaders(child, depth + 1);
+      return;
+    }
+    for (const val of Object.values(node)) {
+      if (val && typeof val === 'object') findPreloaders(val, depth + 1);
+    }
+  }
+
+  for (const blk of jsonBlocks) {
+    findPreloaders(blk, 0);
+  }
+
+  return {
+    fbDtsg: dtsgMatch ? dtsgMatch[1] : '',
+    lsd: lsdMatch ? lsdMatch[1] : '',
+    rev: revMatch ? revMatch[1] : '',
+    viewerUsername: viewerUserMatch ? viewerUserMatch[1] : '',
+    viewerPk: viewerPkMatch ? viewerPkMatch[1] : '',
+    jsonScriptCount: jsonBlocks.length,
+    preloaders,
+    jsonBlocks,
+  };
+}
+
+function normalizeThreadsMediaId(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  return s;
+}
+
+function buildThreadsReplyItem(candidate, nowMs, cutoffMs, selfUid, selfUsername) {
+  const args = candidate?.args || candidate?.story_data || {};
+  const postObj =
+    candidate?.reply_post ||
+    candidate?.post ||
+    candidate?.media ||
+    candidate?.target_post ||
+    (candidate?.caption || candidate?.text_post_app_info ? candidate : null);
+  const parentObj =
+    candidate?.parent_post ||
+    candidate?.root_post ||
+    postObj?.text_post_app_info?.reply_to_post ||
+    postObj?.parent_post ||
+    null;
+
+  const notifName = String(
+    candidate?.notif_name ||
+      candidate?.notification_type ||
+      candidate?.type ||
+      candidate?.story_type ||
+      args?.story_type ||
+      '',
+  ).toLowerCase();
+  const destination = String(args?.destination || candidate?.destination || '').toLowerCase();
+  const contextText = String(candidate?.context || args?.text || args?.rich_text || '').toLowerCase();
+
+  const explicitReplyText =
+    args?.reply_text ||
+    args?.extra?.reply_text ||
+    postObj?.caption?.text ||
+    (typeof postObj?.caption === 'string' ? postObj.caption : '') ||
+    candidate?.caption?.text ||
+    candidate?.reply_text ||
+    candidate?.text ||
+    '';
+  const hasExplicitReplyField = Boolean(String(explicitReplyText || '').trim());
+
+  const isNonReplyNotification =
+    /(^|_)(like|liked|follow|followed|repost|reposted|quote_like|friend_joined|suggested|welcome)(_|$)/i.test(
+      notifName,
+    ) && !notifName.includes('reply') && !notifName.includes('comment');
+  if (isNonReplyNotification) return null;
+
+  const looksLikeNonReplyContext =
+    !hasExplicitReplyField &&
+    /(liked your|followed you|reposted your|赞了你的|关注了你|转发了你的)/i.test(contextText);
+  if (looksLikeNonReplyContext) return null;
+
+  const looksLikeReply =
+    hasExplicitReplyField ||
+    notifName.includes('reply') ||
+    notifName.includes('comment') ||
+    notifName.includes('mention') ||
+    destination.includes('reply') ||
+    destination.includes('post') ||
+    Boolean(postObj?.text_post_app_info?.is_reply) ||
+    Boolean(postObj?.text_post_app_info?.reply_to_author);
+  if (!looksLikeReply) return null;
+
+  const id = normalizeThreadsMediaId(
+    args?.media_id ||
+      args?.target_media_id ||
+      args?.comment_id ||
+      args?.extra?.media_id ||
+      postObj?.pk ||
+      postObj?.id ||
+      candidate?.pk ||
+      candidate?.id ||
+      '',
+  );
+  if (!id || id.length < 4) return null;
+
+  const userObj = postObj?.user || candidate?.user || args?.user || {};
+  const authorUid = String(
+    args?.profile_id || userObj?.pk || userObj?.id || '',
+  ).trim();
+  const authorHandle = String(
+    args?.profile_name || args?.username || userObj?.username || '',
+  )
+    .trim()
+    .replace(/^@/, '');
+
+  if (selfUid && authorUid && authorUid === selfUid) return null;
+  if (selfUsername && authorHandle && authorHandle.toLowerCase() === selfUsername.toLowerCase()) {
+    return null;
+  }
+
+  const createdMs = normalizeThreadsTsMs(
+    args?.timestamp ??
+      postObj?.taken_at ??
+      candidate?.taken_at ??
+      candidate?.timestamp ??
+      candidate?.created_at,
+    nowMs,
+  );
+  if (Number.isFinite(createdMs) && createdMs < cutoffMs) return null;
+
+  const rawText =
+    explicitReplyText ||
+    args?.text ||
+    args?.rich_text ||
+    '';
+  const text = stripHtml(rawText);
+  if (!text) return null;
+
+  const authorName = authorHandle || userObj?.full_name || 'Threads 用户';
+
+  const targetId = String(
+    args?.containing_thread_id ||
+      args?.parent_media_id ||
+      args?.root_post_id ||
+      args?.extra?.containing_thread_id ||
+      parentObj?.pk ||
+      parentObj?.id ||
+      postObj?.text_post_app_info?.direct_reply_to_id ||
+      '',
+  ).trim();
+
+  const parentHandle = String(
+    args?.parent_username ||
+      parentObj?.user?.username ||
+      parentObj?.username ||
+      postObj?.text_post_app_info?.reply_to_author?.username ||
+      '',
+  )
+    .trim()
+    .replace(/^@/, '');
+  const parentCode = String(args?.parent_code || parentObj?.code || '').trim();
+  const replyCode = String(args?.media_code || postObj?.code || candidate?.code || '').trim();
+
+  const commentUrl = replyCode
+    ? authorHandle
+      ? \`https://www.threads.com/@\${encodeURIComponent(authorHandle)}/post/\${encodeURIComponent(replyCode)}\`
+      : \`https://www.threads.com/t/\${encodeURIComponent(replyCode)}\`
+    : '';
+
+  const postUrl = parentCode
+    ? parentHandle
+      ? \`https://www.threads.com/@\${encodeURIComponent(parentHandle)}/post/\${encodeURIComponent(parentCode)}\`
+      : \`https://www.threads.com/t/\${encodeURIComponent(parentCode)}\`
+    : '';
+
+  const postExcerpt =
+    stripHtml(
+      args?.parent_text ||
+        args?.context_text ||
+        args?.extra?.parent_text ||
+        parentObj?.caption?.text ||
+        parentObj?.text ||
+        '',
+    ).slice(0, 140) || (targetId ? \`Threads 原帖 #\${targetId}\` : '（Threads 原帖）');
+
+  return {
+    id,
+    platform: 'threads',
+    authorName,
+    authorUid,
+    text,
+    postExcerpt,
+    postUrl,
+    commentUrl,
+    targetId,
+    createdAt: Number.isFinite(createdMs) ? new Date(createdMs).toISOString() : new Date(nowMs).toISOString(),
+    sourceLabel: 'Threads Replies',
+  };
+}
+
+function extractThreadsRepliesFromPayload(root, nowMs, cutoffMs, selfUid, selfUsername) {
+  const results = [];
+  const seenIds = new Set();
+  const visited = new WeakSet();
+
+  function tryPush(candidate) {
+    const built = buildThreadsReplyItem(candidate, nowMs, cutoffMs, selfUid, selfUsername);
+    if (!built || seenIds.has(built.id)) return;
+    seenIds.add(built.id);
+    results.push(built);
+  }
+
+  function walk(node, depth) {
+    if (!node || typeof node !== 'object' || depth > 14) return;
+    if (visited.has(node)) return;
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      for (const el of node) walk(el, depth + 1);
+      return;
+    }
+
+    // 1. Direct story/notification lists (REST or Relay)
+    for (const key of ['new_stories', 'old_stories', 'stories', 'items', 'replies', 'notifications']) {
+      if (Array.isArray(node[key])) {
+        for (const item of node[key]) {
+          if (item && typeof item === 'object') {
+            tryPush(item);
+            walk(item, depth + 1);
+          }
+        }
+      }
+    }
+
+    // 2. Relay GraphQL edges -> node (e.g. xdt_text_app_activity_feed.edges)
+    if (Array.isArray(node.edges)) {
+      for (const edge of node.edges) {
+        const edgeNode = edge?.node;
+        if (edgeNode && typeof edgeNode === 'object') {
+          tryPush(edgeNode);
+          if (Array.isArray(edgeNode.thread_items)) {
+            for (const ti of edgeNode.thread_items) {
+              if (ti && typeof ti === 'object') tryPush(ti);
+            }
+          }
+          walk(edgeNode, depth + 1);
+        }
+      }
+    }
+
+    // 3. Direct post / media / story objects
+    if (
+      node.args ||
+      node.story_data ||
+      node.reply_post ||
+      (node.caption && node.user && (node.pk || node.id))
+    ) {
+      tryPush(node);
+    }
+
+    for (const [k, val] of Object.entries(node)) {
+      if (k === 'rsrcMap' || k === 'compMap' || k === 'consistency') continue;
+      if (val && typeof val === 'object') {
+        walk(val, depth + 1);
+      }
+    }
+  }
+
+  walk(root, 0);
+  return results.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+
+async function fetchThreadsActivityPage(origin, path) {
+  const url = \`\${origin}\${path}\`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      credentials: 'include',
+      headers: {
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+      signal: controller.signal,
+    });
+    const finalUrl = String(res.url || url);
+    const html = await res.text().catch(() => '');
+    const redirectedToLogin =
+      /\\/login(?:\\?|$|\\/|#)/i.test(finalUrl) ||
+      /\\/accounts\\/login/i.test(finalUrl);
+    return {
+      ok: res.ok,
+      status: res.status,
+      url: finalUrl,
+      redirectedToLogin,
+      html,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function fetchThreadsReceivedReplies(windowHours) {
   const session = await getThreadsSession(null, { skipNetworkProbe: true });
   if (!session.loggedIn) {
-    throw new Error('Threads 未登录（未检测到 threads.com 的 sessionid / csrftoken Cookie）');
+    throw new Error('Threads 未登录（未检测到 threads.com / threads.net 的 sessionid Cookie，请先在当前浏览器登录 threads.com）');
   }
 
   await ensurePlatformHeaderRules();
-  const headers = {
-    Accept: '*/*',
-    'x-csrftoken': session.csrftoken,
-    'x-ig-app-id': THREADS_WEB_APP_ID,
-    'x-asbd-id': THREADS_WEB_ASBD_ID,
-    'x-requested-with': 'XMLHttpRequest',
-  };
-
-  let data = null;
-  let lastFail = '';
-  for (const url of THREADS_RECEIVED_REPLY_ENDPOINTS) {
-    let res;
-    try {
-      res = await fetchJsonWithTimeout(url, { credentials: 'include', headers }, 10000);
-    } catch (err) {
-      lastFail = err instanceof Error ? err.message : String(err);
-      continue;
-    }
-    if (!res.ok) {
-      lastFail = \`HTTP \${res.status}\`;
-      continue;
-    }
-    const parsed = res.data;
-    if (
-      parsed &&
-      (Array.isArray(parsed.new_stories) ||
-        Array.isArray(parsed.old_stories) ||
-        Array.isArray(parsed.stories) ||
-        Array.isArray(parsed.items) ||
-        Array.isArray(parsed.replies) ||
-        Array.isArray(parsed?.data?.items) ||
-        Array.isArray(parsed?.data?.stories))
-    ) {
-      data = parsed;
-      break;
-    }
-    lastFail = parsed?.message || 'Threads 接口返回异常';
-  }
-
-  if (!data) {
-    throw new Error(\`拉取 Threads 收到的回复失败（\${lastFail || '请确认已登录 threads.com 后重试'}）\`);
-  }
-
-  const candidates = [
-    ...(Array.isArray(data.new_stories) ? data.new_stories : []),
-    ...(Array.isArray(data.old_stories) ? data.old_stories : []),
-    ...(Array.isArray(data.stories) ? data.stories : []),
-    ...(Array.isArray(data.items) ? data.items : []),
-    ...(Array.isArray(data.replies) ? data.replies : []),
-    ...(Array.isArray(data?.data?.items) ? data.data.items : []),
-    ...(Array.isArray(data?.data?.stories) ? data.data.stories : []),
-  ];
-
+  const primaryOrigin = session.baseOrigin || 'https://www.threads.com';
   const nowMs = Date.now();
   const cutoffMs = nowMs - Math.max(1, windowHours) * 3600 * 1000;
-  const items = [];
-  const localSeen = new Set();
+  const attempts = [];
 
-  for (const item of candidates) {
-    const args = item?.args || {};
-    const notifName = String(item?.notif_name || item?.type || item?.story_type || '').toLowerCase();
-    const destination = String(args.destination || '').toLowerCase();
-    const hasExplicitReplyField = Boolean(
-      args.reply_text || args.extra?.reply_text || item?.caption?.text || item?.text,
+  // 1) 主路径：读取 Threads Web SSR 活动页（/activity/replies 与 /activity），提取内嵌 RelayPrefetchedStreamCache 数据
+  for (const path of ['/activity/replies', '/activity']) {
+    let pageRes;
+    try {
+      pageRes = await fetchThreadsActivityPage(primaryOrigin, path);
+    } catch (err) {
+      attempts.push({ path, error: err instanceof Error ? err.message : String(err) });
+      continue;
+    }
+
+    if (pageRes.redirectedToLogin) {
+      attempts.push({ path, status: pageRes.status, redirectedToLogin: true });
+      appendDebugLog('warn', 'threads', 'threads.fetch_trace', {
+        path,
+        status: pageRes.status,
+        redirectedToLogin: true,
+        htmlLength: pageRes.html.length,
+      });
+      throw new Error('Threads 登录会话已失效，请重新在当前浏览器登录 threads.com');
+    }
+
+    if (!pageRes.ok || !pageRes.html) {
+      attempts.push({ path, status: pageRes.status, htmlLength: pageRes.html.length });
+      continue;
+    }
+
+    const parsedPage = parseThreadsHtmlPage(pageRes.html);
+    if (parsedPage.fbDtsg || parsedPage.lsd) {
+      threadsRuntimeCache = {
+        origin: primaryOrigin,
+        fbDtsg: parsedPage.fbDtsg || threadsRuntimeCache.fbDtsg,
+        lsd: parsedPage.lsd || threadsRuntimeCache.lsd,
+        rev: parsedPage.rev || threadsRuntimeCache.rev,
+        viewerUsername: parsedPage.viewerUsername || threadsRuntimeCache.viewerUsername,
+        viewerPk: parsedPage.viewerPk || threadsRuntimeCache.viewerPk,
+        lastHtml: pageRes.html,
+        fetchedAt: Date.now(),
+      };
+    }
+
+    const selfUid = session.selfUid || parsedPage.viewerPk || '';
+    const selfUsername = session.selfName || parsedPage.viewerUsername || '';
+    const preloaderNames = parsedPage.preloaders.map((p) => p.name);
+    const dataTopKeys = parsedPage.preloaders.flatMap((p) =>
+      p.data && typeof p.data === 'object' ? Object.keys(p.data) : [],
     );
-    const isNonReplyNotification =
-      !hasExplicitReplyField &&
-      /(^|_)(like|liked|follow|followed|repost|reposted|quote_like|friend_joined)(_|$)/i.test(notifName);
-    if (isNonReplyNotification) continue;
 
-    const looksLikeReply =
-      hasExplicitReplyField ||
-      notifName.includes('reply') ||
-      notifName.includes('comment') ||
-      notifName.includes('mention') ||
-      destination.includes('reply') ||
-      destination.includes('post');
-    if (!looksLikeReply) continue;
+    let extracted = [];
+    if (parsedPage.preloaders.length > 0) {
+      extracted = extractThreadsRepliesFromPayload(
+        parsedPage.preloaders.map((p) => p.data),
+        nowMs,
+        cutoffMs,
+        selfUid,
+        selfUsername,
+      );
+    }
+    if (extracted.length === 0 && parsedPage.jsonBlocks.length > 0) {
+      extracted = extractThreadsRepliesFromPayload(
+        parsedPage.jsonBlocks,
+        nowMs,
+        cutoffMs,
+        selfUid,
+        selfUsername,
+      );
+    }
 
-    const id = String(
-      args.media_id ||
-        args.target_media_id ||
-        args.comment_id ||
-        args.extra?.media_id ||
-        item?.pk ||
-        item?.id ||
-        '',
-    ).trim();
-    if (!id || localSeen.has(id)) continue;
+    appendDebugLog('info', 'threads', 'threads.fetch_trace', {
+      path,
+      status: pageRes.status,
+      htmlLength: pageRes.html.length,
+      hasDtsg: Boolean(parsedPage.fbDtsg),
+      hasLsd: Boolean(parsedPage.lsd),
+      jsonScriptCount: parsedPage.jsonScriptCount,
+      preloaderNames: preloaderNames.slice(0, 10),
+      dataTopKeys: Array.from(new Set(dataTopKeys)).slice(0, 15),
+      extractedCount: extracted.length,
+    });
 
-    const authorUid = String(args.profile_id || item?.user?.pk || item?.user?.id || '').trim();
-    if (session.selfUid && authorUid && authorUid === session.selfUid) continue;
+    if (extracted.length > 0 || parsedPage.preloaders.length > 0 || parsedPage.fbDtsg) {
+      return extracted;
+    }
 
-    const createdMs = normalizeThreadsTsMs(args.timestamp ?? item?.taken_at ?? item?.created_at, nowMs);
-    if (Number.isFinite(createdMs) && createdMs < cutoffMs) continue;
-
-    const rawText =
-      args.reply_text ||
-      args.extra?.reply_text ||
-      item?.caption?.text ||
-      item?.text ||
-      args.text ||
-      args.rich_text ||
-      '';
-    const text = stripHtml(rawText);
-    if (!text) continue;
-
-    const authorHandle = String(args.profile_name || args.username || item?.user?.username || '')
-      .trim()
-      .replace(/^@/, '');
-    const authorName = authorHandle || item?.user?.full_name || 'Threads 用户';
-
-    const targetId = String(
-      args.containing_thread_id ||
-        args.parent_media_id ||
-        args.root_post_id ||
-        args.extra?.containing_thread_id ||
-        item?.parent_post?.pk ||
-        item?.parent_post?.id ||
-        '',
-    ).trim();
-
-    const parentHandle = String(args.parent_username || item?.parent_post?.username || '')
-      .trim()
-      .replace(/^@/, '');
-    const parentCode = String(args.parent_code || item?.parent_post?.code || '').trim();
-    const replyCode = String(args.media_code || item?.code || '').trim();
-
-    const commentUrl = replyCode
-      ? authorHandle
-        ? \`https://www.threads.com/@\${encodeURIComponent(authorHandle)}/post/\${encodeURIComponent(replyCode)}\`
-        : \`https://www.threads.com/t/\${encodeURIComponent(replyCode)}\`
-      : '';
-
-    const postUrl = parentCode
-      ? parentHandle
-        ? \`https://www.threads.com/@\${encodeURIComponent(parentHandle)}/post/\${encodeURIComponent(parentCode)}\`
-        : \`https://www.threads.com/t/\${encodeURIComponent(parentCode)}\`
-      : '';
-
-    const postExcerpt =
-      stripHtml(
-        args.parent_text || args.context_text || args.extra?.parent_text || item?.parent_post?.text || '',
-      ).slice(0, 140) || (targetId ? \`Threads 原帖 #\${targetId}\` : '（Threads 原帖）');
-
-    localSeen.add(id);
-    items.push({
-      id,
-      platform: 'threads',
-      authorName,
-      authorUid,
-      text,
-      postExcerpt,
-      postUrl,
-      commentUrl,
-      targetId,
-      createdAt: Number.isFinite(createdMs) ? new Date(createdMs).toISOString() : new Date(nowMs).toISOString(),
-      sourceLabel: 'Threads Replies',
+    attempts.push({
+      path,
+      status: pageRes.status,
+      jsonScriptCount: parsedPage.jsonScriptCount,
+      preloaders: preloaderNames.length,
     });
   }
 
-  return items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  // 2) 备选路径：尝试 Threads /api/v1/news/inbox/（兼容部分账号的 REST 通知流）
+  const csrftoken = await ensureThreadsCsrfToken(session);
+  const restUrl = \`\${primaryOrigin}/api/v1/news/inbox/?mark_as_seen=false\`;
+  try {
+    const res = await fetchJsonWithTimeout(
+      restUrl,
+      {
+        credentials: 'include',
+        headers: {
+          Accept: '*/*',
+          ...(csrftoken ? { 'x-csrftoken': csrftoken } : {}),
+          'x-ig-app-id': THREADS_WEB_APP_ID,
+          'x-asbd-id': THREADS_WEB_ASBD_ID,
+          'x-requested-with': 'XMLHttpRequest',
+        },
+      },
+      10000,
+    );
+    if (res.ok && res.data && typeof res.data === 'object') {
+      const extracted = extractThreadsRepliesFromPayload(
+        res.data,
+        nowMs,
+        cutoffMs,
+        session.selfUid,
+        session.selfName,
+      );
+      appendDebugLog('info', 'threads', 'threads.fetch_trace', {
+        path: '/api/v1/news/inbox/',
+        status: res.status,
+        extractedCount: extracted.length,
+        dataTopKeys: Object.keys(res.data).slice(0, 15),
+      });
+      return extracted;
+    }
+    attempts.push({ path: '/api/v1/news/inbox/', status: res.status });
+  } catch (err) {
+    attempts.push({
+      path: '/api/v1/news/inbox/',
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  appendDebugLog('warn', 'threads', 'threads.fetch_failed', { attempts });
+  const summary = attempts
+    .map((a) => \`\${a.path}: \${a.error || (a.status ? 'HTTP ' + a.status : 'empty')}\`)
+    .join(' / ');
+  throw new Error(\`拉取 Threads 收到的回复失败（\${summary || '请确认已登录 threads.com 后重试'}）\`);
+}
+
+async function discoverThreadsHideMutation(origin, htmlSource) {
+  // 先检查 6 小时本地缓存
+  try {
+    const stored = await chrome.storage.local.get(['threadsHideMutationCache']);
+    const cached = stored.threadsHideMutationCache;
+    if (cached && cached.docId && Date.now() - Number(cached.discoveredAt || 0) < 6 * 3600 * 1000) {
+      return cached;
+    }
+  } catch {
+    // ignore cache read failure
+  }
+
+  let html = htmlSource || threadsRuntimeCache.lastHtml || '';
+  if (!html) {
+    try {
+      const pageRes = await fetchThreadsActivityPage(origin, '/activity/replies');
+      if (pageRes.ok && pageRes.html) {
+        html = pageRes.html;
+        const parsed = parseThreadsHtmlPage(html);
+        if (parsed.fbDtsg) threadsRuntimeCache.fbDtsg = parsed.fbDtsg;
+        if (parsed.lsd) threadsRuntimeCache.lsd = parsed.lsd;
+        threadsRuntimeCache.lastHtml = html;
+        threadsRuntimeCache.fetchedAt = Date.now();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!html) return null;
+  const unesc = html.replace(/\\\\\\//g, '/');
+
+  // 直接从 HTML 内联脚本或 rsrcMap 定位 OverflowMenu / Hide 相关 JS 分片
+  const inlineOpMatch = unesc.match(
+    /__d\\("((?:Barcelona|useBarcelona|TextPostApp)[A-Za-z0-9_]*Hide(?:Reply|Post|Comment|ForEveryone)[A-Za-z0-9_]*Mutation[A-Za-z0-9_]*_threadsRelayOperation)"[^"]*exports="(\\d{10,22})"/i,
+  );
+  if (inlineOpMatch) {
+    const found = {
+      opName: inlineOpMatch[1].replace(/_threadsRelayOperation$/, ''),
+      docId: inlineOpMatch[2],
+      argNames: ['mediaID', 'media_id'],
+      discoveredAt: Date.now(),
+    };
+    await chrome.storage.local.set({ threadsHideMutationCache: found }).catch(() => {});
+    return found;
+  }
+
+  // 收集与 OverflowMenu / Hide / PostMenu 相关的 rsrcMap key
+  const candidateKeys = new Set();
+  const modPatterns = [
+    /"BarcelonaPostOverflowMenuLoggedInContent[^"]*":\\{"r":\\[([^\\]]+)\\]/g,
+    /"BarcelonaPostOverflowMenuPopover[^"]*":\\{"r":\\[([^\\]]+)\\]/g,
+    /"[^"]*Hide(?:Reply|Post|Comment)[^"]*":\\{"r":\\[([^\\]]+)\\]/gi,
+  ];
+  for (const re of modPatterns) {
+    let mm;
+    while ((mm = re.exec(unesc)) !== null) {
+      for (const km of mm[1].matchAll(/"([^"]+)"/g)) {
+        candidateKeys.add(km[1]);
+      }
+    }
+  }
+
+  const chunkUrls = [];
+  for (const k of candidateKeys) {
+    const esc = k.replace(/[.*+?^$\{}()|[\\]\\\\]/g, '\\\\$&');
+    const urlM = unesc.match(new RegExp('"' + esc + '":\\{"type":"js","src":"([^"]+)"'));
+    if (urlM && urlM[1] && urlM[1].startsWith('https://')) {
+      chunkUrls.push(urlM[1]);
+    }
+  }
+
+  const uniqueUrls = Array.from(new Set(chunkUrls)).slice(0, 10);
+  const discoveredOps = [];
+  for (const chunkUrl of uniqueUrls) {
+    try {
+      const r = await fetch(chunkUrl, { method: 'GET' });
+      if (!r.ok) continue;
+      const js = await r.text();
+      const opRe = /__d\\("([^"]*Mutation[^"]*RelayOperation)",\\[\\],\\(function\\([^)]*\\)\\{[^}]*exports="(\\d{10,22})"/g;
+      let om;
+      while ((om = opRe.exec(js)) !== null) {
+        const rawName = om[1];
+        const docId = om[2];
+        discoveredOps.push(rawName);
+        if (/hide/i.test(rawName) && !/unhide|likecount|like_count/i.test(rawName)) {
+          const opName = rawName.replace(/_(?:threads|facebook)RelayOperation$/, '');
+          const argNames = [];
+          const defIdx = js.indexOf(\`__d("\${opName}.\`);
+          if (defIdx >= 0) {
+            const snippet = js.slice(defIdx, defIdx + 1200);
+            for (const am of snippet.matchAll(/kind:"LocalArgument",name:"([^"]+)"/g)) {
+              argNames.push(am[1]);
+            }
+          }
+          const found = {
+            opName,
+            docId,
+            argNames: argNames.length > 0 ? argNames : ['mediaID'],
+            discoveredAt: Date.now(),
+          };
+          await chrome.storage.local.set({ threadsHideMutationCache: found }).catch(() => {});
+          return found;
+        }
+      }
+    } catch {
+      // skip unreachable chunk
+    }
+  }
+
+  appendDebugLog('warn', 'threads', 'threads.hide_discovery_miss', {
+    checkedChunks: uniqueUrls.length,
+    discoveredOps: discoveredOps.slice(0, 20),
+  });
+  return null;
 }
 
 async function hideThreadsReplyForEveryone(item) {
@@ -1801,67 +2393,122 @@ async function hideThreadsReplyForEveryone(item) {
     throw new Error('Threads 未登录，无法执行对所有人隐藏 (Hide for everyone)');
   }
   await ensurePlatformHeaderRules();
+  const origin = session.baseOrigin || 'https://www.threads.com';
+  const csrftoken = await ensureThreadsCsrfToken(session);
 
-  const headers = {
-    Accept: '*/*',
-    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-    'x-csrftoken': session.csrftoken,
-    'x-ig-app-id': THREADS_WEB_APP_ID,
-    'x-asbd-id': THREADS_WEB_ASBD_ID,
-    'x-requested-with': 'XMLHttpRequest',
-  };
-
-  const formParams = new URLSearchParams();
-  formParams.set('media_id', replyId);
-  formParams.set('reply_id', replyId);
-  formParams.set('hide_for_everyone', 'true');
-  if (containingThreadId) {
-    formParams.set('containing_thread_id', containingThreadId);
+  // 确保有新鲜的 fb_dtsg & lsd 令牌（来自 /activity/replies SSR HTML）
+  if (!threadsRuntimeCache.fbDtsg || Date.now() - threadsRuntimeCache.fetchedAt > 20 * 60 * 1000) {
+    try {
+      const pageRes = await fetchThreadsActivityPage(origin, '/activity/replies');
+      if (pageRes.ok && pageRes.html && !pageRes.redirectedToLogin) {
+        const parsed = parseThreadsHtmlPage(pageRes.html);
+        threadsRuntimeCache = {
+          origin,
+          fbDtsg: parsed.fbDtsg || threadsRuntimeCache.fbDtsg,
+          lsd: parsed.lsd || threadsRuntimeCache.lsd,
+          rev: parsed.rev || threadsRuntimeCache.rev,
+          viewerUsername: parsed.viewerUsername || threadsRuntimeCache.viewerUsername,
+          viewerPk: parsed.viewerPk || threadsRuntimeCache.viewerPk,
+          lastHtml: pageRes.html,
+          fetchedAt: Date.now(),
+        };
+      }
+    } catch {
+      // continue with cached tokens if available
+    }
   }
-  const body = formParams.toString();
-
-  const endpoints = [
-    \`https://www.threads.com/api/v1/text_feed/\${encodeURIComponent(replyId)}/hide/\`,
-    \`https://www.threads.com/api/v1/media/\${encodeURIComponent(replyId)}/hide_reply/\`,
-    'https://www.threads.com/api/v1/text_feed/hide_reply/',
-  ];
 
   const attempts = [];
   let lastReason = '';
 
-  for (const url of endpoints) {
-    let res;
+  // 1) 主路径：Threads Web 原生 GraphQL /api/graphql
+  const mutation = await discoverThreadsHideMutation(origin, threadsRuntimeCache.lastHtml);
+  if (mutation && mutation.docId) {
+    const cleanReplyPk = replyId.split('_')[0] || replyId;
+    const variables = {};
+    for (const arg of mutation.argNames || ['mediaID']) {
+      if (/containing|parent|root|thread/i.test(arg)) {
+        if (containingThreadId) variables[arg] = containingThreadId;
+      } else if (/hide|hidden|enable/i.test(arg)) {
+        variables[arg] = true;
+      } else if (/input/i.test(arg)) {
+        variables[arg] = {
+          media_id: replyId,
+          reply_id: cleanReplyPk,
+          ...(containingThreadId ? { containing_thread_id: containingThreadId } : {}),
+        };
+      } else {
+        variables[arg] = arg.toLowerCase().includes('pk') ? cleanReplyPk : replyId;
+      }
+    }
+    if (Object.keys(variables).length === 0) {
+      variables.mediaID = replyId;
+    }
+
+    const gqlParams = new URLSearchParams();
+    if (session.selfUid) gqlParams.set('av', session.selfUid);
+    gqlParams.set('__user', '0');
+    gqlParams.set('__a', '1');
+    if (threadsRuntimeCache.rev) gqlParams.set('__rev', threadsRuntimeCache.rev);
+    if (threadsRuntimeCache.fbDtsg) {
+      gqlParams.set('fb_dtsg', threadsRuntimeCache.fbDtsg);
+      gqlParams.set('jazoest', computeMetaJazoest(threadsRuntimeCache.fbDtsg));
+    }
+    if (threadsRuntimeCache.lsd) gqlParams.set('lsd', threadsRuntimeCache.lsd);
+    gqlParams.set('fb_api_caller_class', 'RelayModern');
+    gqlParams.set('fb_api_req_friendly_name', mutation.opName || 'BarcelonaHideReplyMutation');
+    gqlParams.set('variables', JSON.stringify(variables));
+    gqlParams.set('server_timestamps', 'true');
+    gqlParams.set('doc_id', mutation.docId);
+
+    const gqlUrl = \`\${origin}/api/graphql\`;
     try {
-      res = await fetchJsonWithTimeout(
-        url,
+      const res = await fetchJsonWithTimeout(
+        gqlUrl,
         {
           method: 'POST',
           credentials: 'include',
-          headers,
-          body,
+          headers: {
+            Accept: '*/*',
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            ...(csrftoken ? { 'x-csrftoken': csrftoken } : {}),
+            ...(threadsRuntimeCache.lsd ? { 'x-fb-lsd': threadsRuntimeCache.lsd } : {}),
+            'x-fb-friendly-name': mutation.opName || 'BarcelonaHideReplyMutation',
+            'x-ig-app-id': THREADS_WEB_APP_ID,
+            'x-asbd-id': THREADS_WEB_ASBD_ID,
+            'x-requested-with': 'XMLHttpRequest',
+          },
+          body: gqlParams.toString(),
         },
         10000,
       );
+      const data = res.data;
+      const errMsg = Array.isArray(data?.errors)
+        ? data.errors.map((e) => e?.message || e?.summary || '').filter(Boolean).join('; ')
+        : String(data?.message || data?.error_message || '');
+      attempts.push({
+        url: gqlUrl,
+        opName: mutation.opName,
+        status: res.status,
+        hasData: Boolean(data?.data),
+        msg: errMsg.slice(0, 120),
+      });
+      if (res.ok && isThreadsHideSuccess(data)) {
+        appendDebugLog('info', 'threads', 'threads.hide_ok', { alreadyHidden: false, url: gqlUrl, opName: mutation.opName, attempts }, Date.now() - startedAt);
+        return true;
+      }
+      if (isThreadsAlreadyHidden(data)) {
+        appendDebugLog('info', 'threads', 'threads.hide_ok', { alreadyHidden: true, url: gqlUrl, opName: mutation.opName, attempts }, Date.now() - startedAt);
+        return true;
+      }
+      lastReason = errMsg || \`HTTP \${res.status}\`;
     } catch (err) {
       const errText = err instanceof Error ? err.message : String(err);
-      attempts.push({ url, error: errText });
+      attempts.push({ url: gqlUrl, opName: mutation.opName, error: errText });
       lastReason = errText;
-      continue;
     }
-
-    const data = res.data;
-    const msg = String(data?.message || data?.error_message || data?.error || '').trim();
-    attempts.push({ url, status: res.status, apiStatus: data?.status || null, msg: msg.slice(0, 120) });
-
-    if (res.ok && isThreadsHideSuccess(data)) {
-      appendDebugLog('info', 'threads', 'threads.hide_ok', { alreadyHidden: false, url, attempts }, Date.now() - startedAt);
-      return true;
-    }
-    if (isThreadsAlreadyHidden(data)) {
-      appendDebugLog('info', 'threads', 'threads.hide_ok', { alreadyHidden: true, url, msg, attempts }, Date.now() - startedAt);
-      return true;
-    }
-    lastReason = msg || \`HTTP \${res.status}\`;
+  } else {
+    lastReason = '未能在 Threads 前端脚本中解析到对所有人隐藏 (Hide for everyone) 的 GraphQL Mutation';
   }
 
   appendDebugLog('error', 'threads', 'threads.hide_failed', { lastReason, attempts }, Date.now() - startedAt);

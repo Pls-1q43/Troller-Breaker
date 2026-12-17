@@ -104,8 +104,9 @@ test('buildExtensionFiles produces a v1.1.0 multi-provider i18n BYOK MV3 extensi
     'https://twitter.com/*',
     'https://web.okjike.com/*',
     'https://api.ruguoapp.com/*',
-    'https://www.threads.com/*',
-    'https://www.threads.net/*',
+    'https://*.threads.com/*',
+    'https://*.threads.net/*',
+    'https://static.cdninstagram.com/*',
     'https://generativelanguage.googleapis.com/*',
     'https://api.openai.com/*',
     'https://api.typesafe.ai/*',
@@ -199,11 +200,12 @@ test('buildExtensionFiles produces a v1.1.0 multi-provider i18n BYOK MV3 extensi
   assert.ok(bg.content.includes('collapseAndMuteJikeComment'));
   assert.ok(bg.content.includes('collapse_and_mute'));
   assert.equal(bg.content.includes('comments/remove'), false);
-  // Threads received replies + Hide for everyone
+  // Threads received replies (SSR /activity/replies) + GraphQL Hide for everyone
   assert.ok(bg.content.includes('fetchThreadsReceivedReplies'));
   assert.ok(bg.content.includes('hideThreadsReplyForEveryone'));
   assert.ok(bg.content.includes('hide_for_everyone'));
-  assert.ok(bg.content.includes('https://www.threads.com/api/v1/text_feed/'));
+  assert.ok(bg.content.includes('/activity/replies'));
+  assert.ok(bg.content.includes('/api/graphql'));
   // Auto-whitelist owner account & Potential Troll List
   assert.ok(bg.content.includes('parseWeiboSupCookie'));
   assert.ok(bg.content.includes('https://api.ruguoapp.com/1.0/users/profile'));
@@ -401,7 +403,7 @@ function bootBackgroundSandbox(
       json: () => Promise<unknown>;
       text?: () => Promise<string>;
     }>;
-    cookiesHandler?: (query: { domain?: string; name?: string }) => Array<{ name: string; value: string; domain?: string }>;
+    cookiesHandler?: (query: { domain?: string; name?: string; url?: string }) => Array<{ name: string; value: string; domain?: string }>;
     tabsQueryHandler?: (query: { url?: string | string[] }) => Array<{ id: number; active?: boolean; discarded?: boolean; windowId?: number }>;
   } = {},
 ) {
@@ -996,14 +998,41 @@ test('Weibo deletion uses destroyComment (no 404), handles code 100000, already-
   assert.ok(seenRequests.every((r) => r.url === 'https://weibo.com/ajax/statuses/destroyComment'));
   assert.ok(seenRequests.some((r) => r.contentType.includes('application/x-www-form-urlencoded')));
 
-  // Verify DNR rules are strictly scoped to the extension's own initiatorDomains (never intercept user web tabs)
-  assert.equal(dnrRulesAdded.length, 5);
+  // Verify DNR rules are strictly scoped to the extension's own initiatorDomains AND only use valid Chrome DNR resourceTypes
+  const validChromeDnrResourceTypes = new Set([
+    'csp_report',
+    'font',
+    'image',
+    'main_frame',
+    'media',
+    'object',
+    'other',
+    'ping',
+    'script',
+    'stylesheet',
+    'sub_frame',
+    'webbundle',
+    'websocket',
+    'webtransport',
+    'xmlhttprequest',
+  ]);
+  assert.equal(dnrRulesAdded.length, 7);
   for (const rule of dnrRulesAdded) {
     assert.deepEqual(
       Array.from(rule.condition.initiatorDomains || []),
       ['mock_extension_id_troller_breaker'],
       `DNR rule ${rule.id} must scope initiatorDomains strictly to extension ID`,
     );
+    assert.ok(
+      Array.isArray(rule.condition.resourceTypes) && rule.condition.resourceTypes.length > 0,
+      `DNR rule ${rule.id} must specify valid resourceTypes`,
+    );
+    for (const rt of rule.condition.resourceTypes || []) {
+      assert.ok(
+        validChromeDnrResourceTypes.has(rt),
+        `DNR rule ${rule.id} contains invalid Chrome ResourceType: "${rt}"`,
+      );
+    }
   }
   const jikeRule = dnrRulesAdded.find((r) => r.id === 1003)!;
   assert.equal(jikeRule.condition.urlFilter, '||api.ruguoapp.com/');
@@ -1011,6 +1040,10 @@ test('Weibo deletion uses destroyComment (no 404), handles code 100000, already-
   assert.equal(threadsComRule.condition.urlFilter, '||threads.com/api/');
   const threadsNetRule = dnrRulesAdded.find((r) => r.id === 1005)!;
   assert.equal(threadsNetRule.condition.urlFilter, '||threads.net/api/');
+  const threadsActComRule = dnrRulesAdded.find((r) => r.id === 1006)!;
+  assert.equal(threadsActComRule.condition.urlFilter, '||threads.com/activity');
+  const threadsActNetRule = dnrRulesAdded.find((r) => r.id === 1007)!;
+  assert.equal(threadsActNetRule.condition.urlFilter, '||threads.net/activity');
 
   // Case 2: Comment already auto-deleted by Weibo (error_code 20201 / 评论不存在) -> idempotent success
   mode = 'already_gone';
@@ -1245,66 +1278,137 @@ test('background.js prioritizes gemini-decision-2, auto-falls back to gemini-dec
   assert.equal((v3.decision as { model: string }).model, 'gemini-decision-2');
 });
 
-test('Threads session detection, reply polling, and Hide for everyone enforcement work end-to-end', async () => {
+test('Threads session detection, SSR /activity/replies Relay extraction, and GraphQL Hide for everyone work end-to-end', async () => {
   const files = buildExtensionFiles();
-  const hideRequests: Array<{ url: string; body: string; csrf: string }> = [];
+  const hideRequests: Array<{ url: string; body: string; csrf: string; lsd: string }> = [];
   let hideMode: 'ok' | 'already_hidden' | 'error' = 'ok';
+  const nowSec = Math.floor(Date.now() / 1000) - 120;
+
+  const relayPayload = {
+    require: [
+      [
+        'ScheduledServerJS',
+        'handle',
+        null,
+        [
+          {
+            __bbox: {
+              require: [
+                [
+                  'RelayPrefetchedStreamCache',
+                  'next',
+                  [],
+                  [
+                    'adp_BarcelonaActivityFeedQueryRelayPreloader_test123',
+                    {
+                      __bbox: {
+                        complete: true,
+                        result: {
+                          data: {
+                            xdt_text_app_activity_feed: {
+                              edges: [
+                                {
+                                  node: {
+                                    notif_name: 'text_post_app_like',
+                                    args: { media_id: 'th_like_ignore', profile_id: '555', timestamp: nowSec },
+                                  },
+                                },
+                                {
+                                  node: {
+                                    notif_name: 'text_post_app_reply',
+                                    args: {
+                                      media_id: 'th_reply_901',
+                                      media_code: 'C9TestReply',
+                                      containing_thread_id: 'th_root_501',
+                                      parent_code: 'C9RootPost',
+                                      parent_username: 'owner_threads',
+                                      parent_text: '发布 v1.1.0 更新日志',
+                                      profile_id: '666001',
+                                      profile_name: 'sarcastic_troll',
+                                      reply_text: '就这也敢发出来？笑死人了',
+                                      timestamp: nowSec,
+                                    },
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                        },
+                      },
+                    },
+                  ],
+                ],
+              ],
+            },
+          },
+        ],
+      ],
+    ],
+  };
+
+  const mockActivityHtml = `<!doctype html><html><head></head><body>
+    <script type="application/json" data-sjs>{"define":[["DTSGInitialData",[],{"token":"mock_fb_dtsg_token_123"}],["LSD",[],{"token":"mock_lsd_token_456"}],["BarcelonaSharedData",[],{"viewer":{"pk":"7770001","username":"owner_threads"}}]]}</script>
+    <script type="application/json" data-sjs>${JSON.stringify(relayPayload)}</script>
+    <script type="application/json">{"BarcelonaPostOverflowMenuLoggedInContent.react":{"r":["hideKey1"]},"hideKey1":{"type":"js","src":"https://static.cdninstagram.com/rsrc.php/v4/mock/hide_chunk.js"}}</script>
+  </body></html>`;
+
+  const mockHideChunkJs = `__d("BarcelonaHideReplyMutation_threadsRelayOperation",[],(function(a,b,c,d,e,f){f.exports="98765432109876543"}),null);__d("BarcelonaHideReplyMutation.threads.graphql",[],(function(){var e={argumentDefinitions:[{kind:"LocalArgument",name:"mediaID"},{kind:"LocalArgument",name:"containing_thread_id"}]};}));`;
 
   const { sendMessage, store, getMetrics } = bootBackgroundSandbox(files, {
     cookiesHandler: (query) => {
-      if (query.domain === 'threads.com' || query.domain === 'threads.net') {
-        if (query.name === 'sessionid') return [{ name: 'sessionid', value: 'threads_sess_abc', domain: '.threads.com' }];
-        if (query.name === 'csrftoken') return [{ name: 'csrftoken', value: 'threads_csrf_xyz', domain: '.threads.com' }];
-        if (query.name === 'ds_user_id') return [{ name: 'ds_user_id', value: '7770001', domain: '.threads.com' }];
+      const isThreadsUrl = typeof query.url === 'string' && query.url.includes('threads.com');
+      const isThreadsDomain = query.domain === 'threads.com' || query.domain === 'threads.net';
+      if (isThreadsUrl || isThreadsDomain) {
+        const all = [
+          { name: 'sessionid', value: 'threads_sess_abc', domain: '.threads.com' },
+          { name: 'csrftoken', value: 'threads_csrf_xyz', domain: '.threads.com' },
+          { name: 'ds_user_id', value: '7770001', domain: '.threads.com' },
+        ];
+        return query.name ? all.filter((c) => c.name === query.name) : all;
       }
       return [];
     },
     fetchHandler: async (url, init) => {
-      if (url.includes('/api/v1/text_feed/text_app_inbox/')) {
-        const nowSec = Math.floor(Date.now() / 1000) - 120;
+      if (url.includes('/activity/replies')) {
         return {
           ok: true,
           status: 200,
-          json: async () => ({
-            new_stories: [
-              {
-                notif_name: 'text_post_app_like',
-                args: { media_id: 'th_like_ignore', profile_id: '555', timestamp: nowSec },
-              },
-              {
-                notif_name: 'text_post_app_reply',
-                args: {
-                  media_id: 'th_reply_901',
-                  media_code: 'C9TestReply',
-                  containing_thread_id: 'th_root_501',
-                  parent_code: 'C9RootPost',
-                  parent_username: 'owner_threads',
-                  parent_text: '发布 v1.1.0 更新日志',
-                  profile_id: '666001',
-                  profile_name: 'sarcastic_troll',
-                  reply_text: '就这也敢发出来？笑死人了',
-                  timestamp: nowSec,
-                },
-              },
-            ],
-          }),
+          json: async () => ({}),
+          text: async () => mockActivityHtml,
         };
       }
-      if (url.includes('/hide/') || url.includes('/hide_reply/')) {
+      if (url.includes('static.cdninstagram.com') && url.includes('hide_chunk.js')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () => mockHideChunkJs,
+        };
+      }
+      if (url.includes('/api/graphql')) {
         hideRequests.push({
           url,
           body: String(init?.body || ''),
           csrf: init?.headers?.['x-csrftoken'] || '',
+          lsd: init?.headers?.['x-fb-lsd'] || '',
         });
         if (hideMode === 'ok') {
-          return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+          return { ok: true, status: 200, json: async () => ({ data: { xdt_hide_reply: { is_hidden: true } } }) };
         }
         if (hideMode === 'already_hidden') {
-          return { ok: false, status: 400, json: async () => ({ status: 'fail', message: 'Reply already hidden' }) };
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ errors: [{ message: 'Reply already hidden' }] }),
+          };
         }
-        return { ok: false, status: 403, json: async () => ({ status: 'fail', message: 'Not authorized to hide' }) };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ errors: [{ message: 'Not authorized to hide' }] }),
+        };
       }
-      return { ok: false, status: 404, json: async () => ({}) };
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
     },
   });
 
@@ -1338,7 +1442,7 @@ test('Threads session detection, reply polling, and Hide for everyone enforcemen
   assert.equal(queue[0].platform, 'threads');
   assert.equal(queue[0].targetId, 'th_root_501');
 
-  // Case 1: Hide for everyone succeeds
+  // Case 1: Hide for everyone via GraphQL /api/graphql succeeds
   hideMode = 'ok';
   const r1 = await sendMessage({
     type: 'ENFORCE_COMMENTS_BATCH',
@@ -1348,8 +1452,11 @@ test('Threads session detection, reply polling, and Hide for everyone enforcemen
   assert.equal(r1.hiddenCount, 1);
   assert.equal(hideRequests.length, 1);
   assert.equal(hideRequests[0].csrf, 'threads_csrf_xyz');
-  assert.ok(hideRequests[0].body.includes('hide_for_everyone=true'));
-  assert.ok(hideRequests[0].body.includes('containing_thread_id=th_root_501'));
+  assert.equal(hideRequests[0].lsd, 'mock_lsd_token_456');
+  assert.ok(hideRequests[0].body.includes('doc_id=98765432109876543'));
+  assert.ok(hideRequests[0].body.includes('fb_dtsg=mock_fb_dtsg_token_123'));
+  assert.ok(hideRequests[0].body.includes('th_reply_901'));
+  assert.ok(hideRequests[0].body.includes('th_root_501'));
 
   // Case 2: Already hidden -> idempotent success
   store.queue = [
@@ -1376,8 +1483,14 @@ test('Threads session detection, reply polling, and Hide for everyone enforcemen
 
   const debugRes = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
   const entries = (debugRes.report as { entries: Array<{ event: string }> }).entries;
+  assert.ok(entries.some((e) => e.event === 'threads.session_check'));
+  assert.ok(entries.some((e) => e.event === 'threads.fetch_trace'));
   assert.ok(entries.some((e) => e.event === 'threads.hide_ok'));
   assert.ok(entries.some((e) => e.event === 'threads.hide_failed'));
+  const debugJson = JSON.stringify(debugRes.report);
+  assert.equal(debugJson.includes('threads_sess_abc'), false, 'Debug log must never leak Threads sessionid');
+  assert.equal(debugJson.includes('threads_csrf_xyz'), false, 'Debug log must never leak Threads csrftoken');
+  assert.equal(debugJson.includes('mock_fb_dtsg_token_123'), false, 'Debug log must never leak fb_dtsg');
 });
 
 test('generateShieldIconPng emits valid PNG signatures for 16, 48, and 128px icons', () => {

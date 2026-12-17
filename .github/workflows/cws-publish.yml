@@ -47,10 +47,14 @@ jobs:
           files: troller-breaker-chrome-ext.zip
 
       - name: Upload & Publish to Chrome Web Store (when CWS secrets configured)
-        if: ${{ secrets.CWS_EXTENSION_ID != '' && secrets.CWS_REFRESH_TOKEN != '' }}
-        run: npx --yes chrome-webstore-upload-cli upload --source troller-breaker-chrome-ext.zip --auto-publish
         env:
           EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
           CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
           REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          if [ -z "$EXTENSION_ID" ] || [ -z "$CLIENT_ID" ] || [ -z "$CLIENT_SECRET" ] || [ -z "$REFRESH_TOKEN" ]; then
+            echo "CWS secrets not fully configured; skipping Chrome Web Store upload."
+            exit 0
+          fi
+          npx --yes chrome-webstore-upload-cli upload --source troller-breaker-chrome-ext.zip --auto-publish
