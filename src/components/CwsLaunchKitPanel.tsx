@@ -430,7 +430,7 @@ export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-slate-600">
-                已写入 <span className="font-mono text-slate-900">.github/workflows/cws-publish.yml</span>。首次审核通过并在 GitHub Secrets 配置好 <span className="font-mono text-slate-900">CWS_EXTENSION_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN</span> 后，推送 <span className="font-mono text-slate-900">git tag v1.1.0</span> 即可自动上传并发布。
+                已写入 <span className="font-mono text-slate-900">.github/workflows/cws-publish.yml</span>。首次审核通过并在 GitHub Secrets 配置好 <span className="font-mono text-slate-900">CWS_EXTENSION_ID / CWS_PUBLISHER_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN</span> 后，推送 <span className="font-mono text-slate-900">git tag v1.1.0</span> 即可自动上传并发布。
               </p>
               <CopyBtn
                 id="actions-yml"

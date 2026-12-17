@@ -296,15 +296,16 @@ jobs:
       - name: Upload & Publish to Chrome Web Store (when CWS secrets configured)
         env:
           EXTENSION_ID: \${{ secrets.CWS_EXTENSION_ID }}
+          PUBLISHER_ID: \${{ secrets.CWS_PUBLISHER_ID }}
           CLIENT_ID: \${{ secrets.CWS_CLIENT_ID }}
           CLIENT_SECRET: \${{ secrets.CWS_CLIENT_SECRET }}
           REFRESH_TOKEN: \${{ secrets.CWS_REFRESH_TOKEN }}
         run: |
-          if [ -z "\$EXTENSION_ID" ] || [ -z "\$CLIENT_ID" ] || [ -z "\$CLIENT_SECRET" ] || [ -z "\$REFRESH_TOKEN" ]; then
-            echo "CWS secrets not fully configured; skipping Chrome Web Store upload."
+          if [ -z "\$EXTENSION_ID" ] || [ -z "\$PUBLISHER_ID" ] || [ -z "\$CLIENT_ID" ] || [ -z "\$CLIENT_SECRET" ] || [ -z "\$REFRESH_TOKEN" ]; then
+            echo "CWS secrets not fully configured (need CWS_EXTENSION_ID, CWS_PUBLISHER_ID, CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN); skipping Chrome Web Store upload."
             exit 0
           fi
-          npx --yes chrome-webstore-upload-cli upload --source troller-breaker-chrome-ext.zip --auto-publish
+          npx --yes chrome-webstore-upload-cli --source troller-breaker-chrome-ext.zip
 `,
   firstTimeSteps: [
     {
@@ -329,7 +330,7 @@ jobs:
       step: '04',
       title: '审核通过后启用 GitHub Actions 自动发版',
       detail:
-        '在 GitHub 仓库 Settings → Secrets 中填入 CWS_EXTENSION_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN，以后推送 git tag v1.1.0 即可自动发布商店与 GitHub Release。',
+        '在 GitHub 仓库 Settings → Secrets 中填入 CWS_EXTENSION_ID / CWS_PUBLISHER_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN，以后推送 git tag v1.1.0 即可自动发布商店与 GitHub Release。',
     },
   ],
 };
