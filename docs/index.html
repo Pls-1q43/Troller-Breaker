@@ -858,6 +858,10 @@
       padding: 18px 20px;
     }
 
+    details.faq-item:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+
     details.faq-item summary {
       list-style: none;
       cursor: pointer;
@@ -1374,6 +1378,13 @@
               各平台权限机制不同：微博允许原博作者直接删评，X 仅提供原生「隐藏回复（Hide reply）」，即刻则提供折叠评论与不再通知。喷子杀手会为每个平台调用最贴合原生的治理接口。
             </p>
           </details>
+
+          <details class="faq-item">
+            <summary data-i18n="faq5Q">可以在多台设备或多个浏览器中同时使用吗？</summary>
+            <p data-i18n="faq5A">
+              建议仅在一台设备的单个浏览器中安装并启用本插件。由于队列与已处理记录仅保存在当前浏览器本地、不跨设备同步，多设备或多浏览器同时运行可能导致队列操作冲突，以及对同一批评论重复调用 API 消耗额外额度。
+            </p>
+          </details>
         </div>
       </div>
     </section>
@@ -1510,6 +1521,9 @@
           faq4Q: '为什么 X 和即刻不是直接删除评论？',
           faq4A:
             '各平台权限机制不同：微博允许原博作者直接删评，X 仅提供原生「隐藏回复（Hide reply）」，即刻则提供折叠评论与不再通知。喷子杀手会为每个平台调用最贴合原生的治理接口。',
+          faq5Q: '可以在多台设备或多个浏览器中同时使用吗？',
+          faq5A:
+            '建议仅在一台设备的单个浏览器中安装并启用本插件。由于队列与已处理记录仅保存在当前浏览器本地、不跨设备同步，多设备或多浏览器同时运行可能导致队列操作冲突，以及对同一批评论重复调用 API 消耗额外额度。',
           footerBrand: '喷子杀手 · Troller Breaker',
           footerAuthor: '作者 @评论尸',
           footerPrivacy: '隐私政策',
@@ -1625,6 +1639,9 @@
           faq4Q: 'Why does X hide replies and Jike collapse instead of deleting?',
           faq4A:
             'Each platform exposes a different author moderation primitive: Weibo supports deleting comments, X provides native Hide reply, and Jike provides collapse & mute. Troller Breaker uses the native action on each platform.',
+          faq5Q: 'Can I use it across multiple devices or browsers at the same time?',
+          faq5A:
+            'We recommend running the extension in only one browser on a single device. Because queue state and processed-comment records are stored locally in each browser without cross-device sync, running multiple instances simultaneously can cause queue action conflicts and duplicate AI API calls.',
           footerBrand: 'Troller Breaker',
           footerAuthor: 'Built by @JeffreyCalm',
           footerPrivacy: 'Privacy Policy',
