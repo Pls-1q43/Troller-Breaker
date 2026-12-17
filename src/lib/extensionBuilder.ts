@@ -9,8 +9,9 @@ import { buildExtensionI18nJs, buildExtensionLocaleFiles } from './extensionI18n
 import type { ExtensionFileEntry, GuardPolicyConfig } from './types';
 
 /**
- * Generates the complete, publish-ready Manifest V3 Chrome Extension source files (v1.0.0)
- * supporting 微博 (weibo.com · delete), X (x.com · Hide reply), and 即刻 (web.okjike.com · Collapse & Mute)
+ * Generates the complete, publish-ready Manifest V3 Chrome Extension source files (v1.1.0)
+ * supporting 微博 (weibo.com · delete), X (x.com · Hide reply), 即刻 (web.okjike.com · Collapse & Mute),
+ * and Threads (threads.com · Hide for everyone)
  * with independent platform toggles & execution modes (清理模式 / 标记模式),
  * multi-provider Decision APIs (Gemini Decision [2 -> 1 auto-fallback] / OpenAI Decisions API / TypeSafe Jev)
  * with customizable Base URLs, full Chinese/English i18n, auto-whitelist owner,
@@ -45,7 +46,7 @@ export function buildExtensionFiles(
       manifest_version: 3,
       default_locale: 'zh_CN',
       name: '__MSG_extName__',
-      version: '1.0.0',
+      version: '1.1.0',
       description: '__MSG_extDescription__',
       homepage_url: 'https://tb.1q43.blog',
       permissions: [
@@ -62,6 +63,8 @@ export function buildExtensionFiles(
         'https://twitter.com/*',
         'https://web.okjike.com/*',
         'https://api.ruguoapp.com/*',
+        'https://www.threads.com/*',
+        'https://www.threads.net/*',
         'https://generativelanguage.googleapis.com/*',
         'https://api.openai.com/*',
         'https://api.typesafe.ai/*',
@@ -146,16 +149,17 @@ export function buildExtensionFiles(
 
   const defaultProvidersJson = JSON.stringify(DEFAULT_DECISION_PROVIDERS.providers, null, 2);
 
-  const backgroundJs = `// 喷子杀手 / Troller Breaker MV3 Service Worker (v1.0.0 · Weibo + X + Jike · Multi-Provider · i18n · BYOK)
+  const backgroundJs = `// 喷子杀手 / Troller Breaker MV3 Service Worker (v1.1.0 · Weibo + X + Jike + Threads · Multi-Provider · i18n · BYOK)
 // 1. Weibo: /ajax/message/cmt?subtype=0&page=1 (fetch), /ajax/statuses/destroyComment (delete)
 // 2. X: /i/api/2/notifications/mentions.json (fetch), GraphQL ModerateTweet (Hide reply)
 // 3. Jike: api.ruguoapp.com/1.0/notifications/list (fetch), /1.0/comments/hide + /1.0/notifications/stop (collapse & mute)
-// 4. Decision Providers: Gemini Decision (Decision 2 -> Decision 1 auto-fallback) / OpenAI Decisions API / TypeSafe Jev (customizable Base URLs, BYOK)
+// 4. Threads: threads.com/api/v1/text_feed/text_app_inbox/ (fetch), /api/v1/text_feed/{id}/hide/ (Hide for everyone)
+// 5. Decision Providers: Gemini Decision (Decision 2 -> Decision 1 auto-fallback) / OpenAI Decisions API / TypeSafe Jev (customizable Base URLs, BYOK)
 
 importScripts('i18n.js');
 
 const ALARM_NAME = 'MULTI_PLATFORM_GUARD_POLL';
-const EXTENSION_VERSION = '1.0.0';
+const EXTENSION_VERSION = '1.1.0';
 const POTENTIAL_TROLL_MIN_EXCLUSIVE = 3;
 const BATCH_CLEAN_CHUNK_SIZE = 10;
 const BATCH_CLEAN_DELAY_MS = 3000;
@@ -221,6 +225,15 @@ const JIKE_MUTE_ENDPOINTS = [
   'https://api.ruguoapp.com/1.0/notifications/mute',
 ];
 
+// Threads Web (Barcelona) 公开 App ID（非私密凭证，真实鉴权依赖浏览器 sessionid + csrftoken Cookie）
+const THREADS_WEB_APP_ID = '238260118697367';
+const THREADS_WEB_ASBD_ID = '129477';
+const THREADS_RECEIVED_REPLY_ENDPOINTS = [
+  'https://www.threads.com/api/v1/text_feed/text_app_inbox/?feed_type=replies',
+  'https://www.threads.com/api/v1/news/inbox/?mark_as_seen=false',
+  'https://www.threads.net/api/v1/text_feed/text_app_inbox/?feed_type=replies',
+];
+
 const DEFAULT_SETTINGS = ${defaultSettingsJson};
 
 const HOSTILITY_RUBRIC = [
@@ -251,6 +264,7 @@ function tr(settings, key, vars) {
 function getPlatformLabel(settings, plat) {
   if (plat === 'x') return tr(settings, 'platformX');
   if (plat === 'jike') return tr(settings, 'platformJike');
+  if (plat === 'threads') return tr(settings, 'platformThreads');
   return tr(settings, 'platformWeibo');
 }
 
@@ -322,6 +336,7 @@ function normalizePlatforms(rawPlatforms, legacyDryRun) {
     weibo: norm('weibo'),
     x: norm('x'),
     jike: norm('jike'),
+    threads: norm('threads'),
   };
 }
 
@@ -520,12 +535,12 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 10000) {
 async function ensurePlatformHeaderRules() {
   if (headerRulesReady || !chrome.declarativeNetRequest?.updateDynamicRules) return;
   try {
-    // 严格限定 initiatorDomains 为本扩展自身 ID，绝不拦截用户在 weibo.com / x.com / web.okjike.com 标签页中的正常页面请求
+    // 严格限定 initiatorDomains 为本扩展自身 ID，绝不拦截用户在 weibo.com / x.com / web.okjike.com / threads.com 标签页中的正常页面请求
     const initiatorCondition = chrome.runtime?.id
       ? { initiatorDomains: [chrome.runtime.id] }
       : {};
     await chrome.declarativeNetRequest.updateDynamicRules({
-      removeRuleIds: [1001, 1002, 1003],
+      removeRuleIds: [1001, 1002, 1003, 1004, 1005],
       addRules: [
         {
           id: 1001,
@@ -571,6 +586,38 @@ async function ensurePlatformHeaderRules() {
           },
           condition: {
             urlFilter: '||api.ruguoapp.com/',
+            resourceTypes: ['xmlhttprequest', 'other', 'sub_resource'],
+            ...initiatorCondition,
+          },
+        },
+        {
+          id: 1004,
+          priority: 1,
+          action: {
+            type: 'modifyHeaders',
+            requestHeaders: [
+              { header: 'Referer', operation: 'set', value: 'https://www.threads.com/' },
+              { header: 'Origin', operation: 'set', value: 'https://www.threads.com' },
+            ],
+          },
+          condition: {
+            urlFilter: '||threads.com/api/',
+            resourceTypes: ['xmlhttprequest', 'other', 'sub_resource'],
+            ...initiatorCondition,
+          },
+        },
+        {
+          id: 1005,
+          priority: 1,
+          action: {
+            type: 'modifyHeaders',
+            requestHeaders: [
+              { header: 'Referer', operation: 'set', value: 'https://www.threads.net/' },
+              { header: 'Origin', operation: 'set', value: 'https://www.threads.net' },
+            ],
+          },
+          condition: {
+            urlFilter: '||threads.net/api/',
             resourceTypes: ['xmlhttprequest', 'other', 'sub_resource'],
             ...initiatorCondition,
           },
@@ -631,9 +678,9 @@ async function getState() {
     stats: stored.stats || { scanned: 0, deleted: 0, hidden: 0, collapsed: 0, flagged: 0, kept: 0 },
     lastCheckAt: stored.lastCheckAt || null,
     lastError: stored.lastError || null,
-    platformErrors: stored.platformErrors || { weibo: null, x: null, jike: null },
-    platformAuth: stored.platformAuth || { weibo: false, x: false, jike: false },
-    selfAccounts: stored.selfAccounts || { weibo: {}, x: {}, jike: {} },
+    platformErrors: { weibo: null, x: null, jike: null, threads: null, ...(stored.platformErrors || {}) },
+    platformAuth: { weibo: false, x: false, jike: false, threads: false, ...(stored.platformAuth || {}) },
+    selfAccounts: { weibo: {}, x: {}, jike: {}, threads: {}, ...(stored.selfAccounts || {}) },
     jikeAccessToken: stored.jikeAccessToken || '',
     jikeRefreshToken: stored.jikeRefreshToken || '',
     baselineInitialized: Boolean(stored.baselineInitialized),
@@ -783,16 +830,66 @@ async function getJikeSession(cachedToken, cachedSelf, opts = {}) {
   return { loggedIn: Boolean(token), token, selfUid, selfName };
 }
 
+async function getThreadsSession(cachedSelf, opts = {}) {
+  const [sessCom, csrfCom, uidCom, sessNet, csrfNet, uidNet] = await Promise.all([
+    chrome.cookies.getAll({ domain: 'threads.com', name: 'sessionid' }),
+    chrome.cookies.getAll({ domain: 'threads.com', name: 'csrftoken' }),
+    chrome.cookies.getAll({ domain: 'threads.com', name: 'ds_user_id' }),
+    chrome.cookies.getAll({ domain: 'threads.net', name: 'sessionid' }),
+    chrome.cookies.getAll({ domain: 'threads.net', name: 'csrftoken' }),
+    chrome.cookies.getAll({ domain: 'threads.net', name: 'ds_user_id' }),
+  ]);
+  const sessionid = [...sessCom, ...sessNet].find((c) => c.value && c.value.length > 6)?.value || '';
+  const csrftoken = [...csrfCom, ...csrfNet].find((c) => c.value)?.value || '';
+  const dsUserId = [...uidCom, ...uidNet].find((c) => c.value)?.value || '';
+  const selfUid = String(dsUserId || cachedSelf?.uid || '').trim();
+  let selfName = String(cachedSelf?.name || '').trim();
+
+  if (!opts.skipNetworkProbe && sessionid && csrftoken && !selfName) {
+    try {
+      await ensurePlatformHeaderRules();
+      const res = await fetchJsonWithTimeout(
+        'https://www.threads.com/api/v1/accounts/current_user/?edit=true',
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: {
+            Accept: '*/*',
+            'x-csrftoken': csrftoken,
+            'x-ig-app-id': THREADS_WEB_APP_ID,
+            'x-asbd-id': THREADS_WEB_ASBD_ID,
+            'x-requested-with': 'XMLHttpRequest',
+          },
+        },
+        3000,
+      );
+      if (res.ok && res.data?.user?.username) {
+        selfName = String(res.data.user.username).trim();
+      }
+    } catch {
+      // ignore profile probe failure
+    }
+  }
+
+  return {
+    loggedIn: Boolean(sessionid && csrftoken),
+    csrftoken,
+    selfUid,
+    selfName,
+  };
+}
+
 async function getAllPlatformAuth(cachedJikeToken, cachedSelfAccounts, opts = {}) {
-  const cached = cachedSelfAccounts || { weibo: {}, x: {}, jike: {} };
+  const cached = cachedSelfAccounts || { weibo: {}, x: {}, jike: {}, threads: {} };
   const onlyEnabled = opts.onlyEnabled || null;
-  const cachedAuth = opts.cachedPlatformAuth || { weibo: false, x: false, jike: false };
+  const cachedAuth = opts.cachedPlatformAuth || { weibo: false, x: false, jike: false, threads: false };
 
   const shouldCheckWeibo = !onlyEnabled || Boolean(onlyEnabled.weibo?.enabled);
   const shouldCheckX = !onlyEnabled || Boolean(onlyEnabled.x?.enabled);
   const shouldCheckJike = !onlyEnabled || Boolean(onlyEnabled.jike?.enabled);
+  const shouldCheckThreads = !onlyEnabled || Boolean(onlyEnabled.threads?.enabled);
 
-  const [weibo, x, jike] = await Promise.all([
+  const [weibo, x, jike, threads] = await Promise.all([
     shouldCheckWeibo
       ? getWeiboSession().catch(() => ({ loggedIn: false, xsrf: '', selfUid: '', selfName: '' }))
       : Promise.resolve({
@@ -827,6 +924,19 @@ async function getAllPlatformAuth(cachedJikeToken, cachedSelfAccounts, opts = {}
           selfUid: cached.jike?.uid || '',
           selfName: cached.jike?.name || '',
         }),
+    shouldCheckThreads
+      ? getThreadsSession(cached.threads, opts).catch(() => ({
+          loggedIn: false,
+          csrftoken: '',
+          selfUid: cached.threads?.uid || '',
+          selfName: cached.threads?.name || '',
+        }))
+      : Promise.resolve({
+          loggedIn: Boolean(cachedAuth.threads),
+          csrftoken: '',
+          selfUid: cached.threads?.uid || '',
+          selfName: cached.threads?.name || '',
+        }),
   ]);
   const selfAccounts = {
     weibo: {
@@ -841,13 +951,18 @@ async function getAllPlatformAuth(cachedJikeToken, cachedSelfAccounts, opts = {}
       uid: jike.selfUid || cached.jike?.uid || '',
       name: jike.selfName || cached.jike?.name || '',
     },
+    threads: {
+      uid: threads.selfUid || cached.threads?.uid || '',
+      name: threads.selfName || cached.threads?.name || '',
+    },
   };
   return {
     weibo: weibo.loggedIn,
     x: x.loggedIn,
     jike: jike.loggedIn,
+    threads: threads.loggedIn,
     selfAccounts,
-    sessions: { weibo, x, jike },
+    sessions: { weibo, x, jike, threads },
   };
 }
 
@@ -1472,6 +1587,289 @@ async function collapseAndMuteJikeComment(item, cachedToken, cachedRefreshToken 
   throw new Error('即刻折叠 / 不再通知接口拒绝操作，请刷新 web.okjike.com 后重试');
 }
 
+// ==================== Threads：拉取收到的回复 & 对所有人隐藏 (Hide for everyone) ====================
+
+function normalizeThreadsTsMs(raw, fallbackMs) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    if (/^\\d+(\\.\\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n)) return n < 1e12 ? n * 1000 : n;
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallbackMs;
+}
+
+function isThreadsHideSuccess(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (String(data.status || '').toLowerCase() === 'ok') return true;
+  if (data.ok === true || data.hidden === true || data.hide_for_everyone === true) return true;
+  if (data.data && (data.data.xdt_hide_reply_for_everyone === true || data.data.hide_reply === true)) {
+    return true;
+  }
+  return false;
+}
+
+function isThreadsAlreadyHidden(data) {
+  if (!data || typeof data !== 'object') return false;
+  const msg = String(data.message || data.error || data.error_message || '');
+  return /already\\s*hidden|已隐藏|not\\s*found|does\\s*not\\s*exist/i.test(msg);
+}
+
+async function fetchThreadsReceivedReplies(windowHours) {
+  const session = await getThreadsSession(null, { skipNetworkProbe: true });
+  if (!session.loggedIn) {
+    throw new Error('Threads 未登录（未检测到 threads.com 的 sessionid / csrftoken Cookie）');
+  }
+
+  await ensurePlatformHeaderRules();
+  const headers = {
+    Accept: '*/*',
+    'x-csrftoken': session.csrftoken,
+    'x-ig-app-id': THREADS_WEB_APP_ID,
+    'x-asbd-id': THREADS_WEB_ASBD_ID,
+    'x-requested-with': 'XMLHttpRequest',
+  };
+
+  let data = null;
+  let lastFail = '';
+  for (const url of THREADS_RECEIVED_REPLY_ENDPOINTS) {
+    let res;
+    try {
+      res = await fetchJsonWithTimeout(url, { credentials: 'include', headers }, 10000);
+    } catch (err) {
+      lastFail = err instanceof Error ? err.message : String(err);
+      continue;
+    }
+    if (!res.ok) {
+      lastFail = \`HTTP \${res.status}\`;
+      continue;
+    }
+    const parsed = res.data;
+    if (
+      parsed &&
+      (Array.isArray(parsed.new_stories) ||
+        Array.isArray(parsed.old_stories) ||
+        Array.isArray(parsed.stories) ||
+        Array.isArray(parsed.items) ||
+        Array.isArray(parsed.replies) ||
+        Array.isArray(parsed?.data?.items) ||
+        Array.isArray(parsed?.data?.stories))
+    ) {
+      data = parsed;
+      break;
+    }
+    lastFail = parsed?.message || 'Threads 接口返回异常';
+  }
+
+  if (!data) {
+    throw new Error(\`拉取 Threads 收到的回复失败（\${lastFail || '请确认已登录 threads.com 后重试'}）\`);
+  }
+
+  const candidates = [
+    ...(Array.isArray(data.new_stories) ? data.new_stories : []),
+    ...(Array.isArray(data.old_stories) ? data.old_stories : []),
+    ...(Array.isArray(data.stories) ? data.stories : []),
+    ...(Array.isArray(data.items) ? data.items : []),
+    ...(Array.isArray(data.replies) ? data.replies : []),
+    ...(Array.isArray(data?.data?.items) ? data.data.items : []),
+    ...(Array.isArray(data?.data?.stories) ? data.data.stories : []),
+  ];
+
+  const nowMs = Date.now();
+  const cutoffMs = nowMs - Math.max(1, windowHours) * 3600 * 1000;
+  const items = [];
+  const localSeen = new Set();
+
+  for (const item of candidates) {
+    const args = item?.args || {};
+    const notifName = String(item?.notif_name || item?.type || item?.story_type || '').toLowerCase();
+    const destination = String(args.destination || '').toLowerCase();
+    const hasExplicitReplyField = Boolean(
+      args.reply_text || args.extra?.reply_text || item?.caption?.text || item?.text,
+    );
+    const isNonReplyNotification =
+      !hasExplicitReplyField &&
+      /(^|_)(like|liked|follow|followed|repost|reposted|quote_like|friend_joined)(_|$)/i.test(notifName);
+    if (isNonReplyNotification) continue;
+
+    const looksLikeReply =
+      hasExplicitReplyField ||
+      notifName.includes('reply') ||
+      notifName.includes('comment') ||
+      notifName.includes('mention') ||
+      destination.includes('reply') ||
+      destination.includes('post');
+    if (!looksLikeReply) continue;
+
+    const id = String(
+      args.media_id ||
+        args.target_media_id ||
+        args.comment_id ||
+        args.extra?.media_id ||
+        item?.pk ||
+        item?.id ||
+        '',
+    ).trim();
+    if (!id || localSeen.has(id)) continue;
+
+    const authorUid = String(args.profile_id || item?.user?.pk || item?.user?.id || '').trim();
+    if (session.selfUid && authorUid && authorUid === session.selfUid) continue;
+
+    const createdMs = normalizeThreadsTsMs(args.timestamp ?? item?.taken_at ?? item?.created_at, nowMs);
+    if (Number.isFinite(createdMs) && createdMs < cutoffMs) continue;
+
+    const rawText =
+      args.reply_text ||
+      args.extra?.reply_text ||
+      item?.caption?.text ||
+      item?.text ||
+      args.text ||
+      args.rich_text ||
+      '';
+    const text = stripHtml(rawText);
+    if (!text) continue;
+
+    const authorHandle = String(args.profile_name || args.username || item?.user?.username || '')
+      .trim()
+      .replace(/^@/, '');
+    const authorName = authorHandle || item?.user?.full_name || 'Threads 用户';
+
+    const targetId = String(
+      args.containing_thread_id ||
+        args.parent_media_id ||
+        args.root_post_id ||
+        args.extra?.containing_thread_id ||
+        item?.parent_post?.pk ||
+        item?.parent_post?.id ||
+        '',
+    ).trim();
+
+    const parentHandle = String(args.parent_username || item?.parent_post?.username || '')
+      .trim()
+      .replace(/^@/, '');
+    const parentCode = String(args.parent_code || item?.parent_post?.code || '').trim();
+    const replyCode = String(args.media_code || item?.code || '').trim();
+
+    const commentUrl = replyCode
+      ? authorHandle
+        ? \`https://www.threads.com/@\${encodeURIComponent(authorHandle)}/post/\${encodeURIComponent(replyCode)}\`
+        : \`https://www.threads.com/t/\${encodeURIComponent(replyCode)}\`
+      : '';
+
+    const postUrl = parentCode
+      ? parentHandle
+        ? \`https://www.threads.com/@\${encodeURIComponent(parentHandle)}/post/\${encodeURIComponent(parentCode)}\`
+        : \`https://www.threads.com/t/\${encodeURIComponent(parentCode)}\`
+      : '';
+
+    const postExcerpt =
+      stripHtml(
+        args.parent_text || args.context_text || args.extra?.parent_text || item?.parent_post?.text || '',
+      ).slice(0, 140) || (targetId ? \`Threads 原帖 #\${targetId}\` : '（Threads 原帖）');
+
+    localSeen.add(id);
+    items.push({
+      id,
+      platform: 'threads',
+      authorName,
+      authorUid,
+      text,
+      postExcerpt,
+      postUrl,
+      commentUrl,
+      targetId,
+      createdAt: Number.isFinite(createdMs) ? new Date(createdMs).toISOString() : new Date(nowMs).toISOString(),
+      sourceLabel: 'Threads Replies',
+    });
+  }
+
+  return items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+
+async function hideThreadsReplyForEveryone(item) {
+  const startedAt = Date.now();
+  const replyId = String(item?.id || '').trim();
+  const containingThreadId = String(item?.targetId || '').trim();
+  const session = await getThreadsSession(null, { skipNetworkProbe: true });
+  if (!session.loggedIn) {
+    throw new Error('Threads 未登录，无法执行对所有人隐藏 (Hide for everyone)');
+  }
+  await ensurePlatformHeaderRules();
+
+  const headers = {
+    Accept: '*/*',
+    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+    'x-csrftoken': session.csrftoken,
+    'x-ig-app-id': THREADS_WEB_APP_ID,
+    'x-asbd-id': THREADS_WEB_ASBD_ID,
+    'x-requested-with': 'XMLHttpRequest',
+  };
+
+  const formParams = new URLSearchParams();
+  formParams.set('media_id', replyId);
+  formParams.set('reply_id', replyId);
+  formParams.set('hide_for_everyone', 'true');
+  if (containingThreadId) {
+    formParams.set('containing_thread_id', containingThreadId);
+  }
+  const body = formParams.toString();
+
+  const endpoints = [
+    \`https://www.threads.com/api/v1/text_feed/\${encodeURIComponent(replyId)}/hide/\`,
+    \`https://www.threads.com/api/v1/media/\${encodeURIComponent(replyId)}/hide_reply/\`,
+    'https://www.threads.com/api/v1/text_feed/hide_reply/',
+  ];
+
+  const attempts = [];
+  let lastReason = '';
+
+  for (const url of endpoints) {
+    let res;
+    try {
+      res = await fetchJsonWithTimeout(
+        url,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body,
+        },
+        10000,
+      );
+    } catch (err) {
+      const errText = err instanceof Error ? err.message : String(err);
+      attempts.push({ url, error: errText });
+      lastReason = errText;
+      continue;
+    }
+
+    const data = res.data;
+    const msg = String(data?.message || data?.error_message || data?.error || '').trim();
+    attempts.push({ url, status: res.status, apiStatus: data?.status || null, msg: msg.slice(0, 120) });
+
+    if (res.ok && isThreadsHideSuccess(data)) {
+      appendDebugLog('info', 'threads', 'threads.hide_ok', { alreadyHidden: false, url, attempts }, Date.now() - startedAt);
+      return true;
+    }
+    if (isThreadsAlreadyHidden(data)) {
+      appendDebugLog('info', 'threads', 'threads.hide_ok', { alreadyHidden: true, url, msg, attempts }, Date.now() - startedAt);
+      return true;
+    }
+    lastReason = msg || \`HTTP \${res.status}\`;
+  }
+
+  appendDebugLog('error', 'threads', 'threads.hide_failed', { lastReason, attempts }, Date.now() - startedAt);
+  throw new Error(
+    \`Threads 对所有人隐藏 (Hide for everyone) 执行失败：\${lastReason || '仅支持隐藏你本人原帖下的回复，请确认已登录 threads.com'}\`,
+  );
+}
+
 // ==================== 统一多 Provider 决策引擎（Gemini / OpenAI Decisions / Jev） ====================
 
 function parseOpenAiDecisionsPayload(payload) {
@@ -1847,6 +2245,9 @@ function evaluatePolicy(comment, decision, settings, selfAccounts) {
   if (platform === 'jike') {
     return { actionStatus: 'collapsed', enforce: 'collapse_and_mute' };
   }
+  if (platform === 'threads') {
+    return { actionStatus: 'hidden', enforce: 'hide_for_everyone' };
+  }
   return { actionStatus: 'deleted', enforce: 'delete' };
 }
 
@@ -1858,6 +2259,10 @@ async function enforceCommentAction(item, cachedJikeToken, cachedJikeRefreshToke
   if (item.platform === 'jike') {
     await collapseAndMuteJikeComment(item, cachedJikeToken, cachedJikeRefreshToken);
     return 'collapsed';
+  }
+  if (item.platform === 'threads') {
+    await hideThreadsReplyForEveryone(item);
+    return 'hidden';
   }
   await deleteWeiboComment(item.id);
   return 'deleted';
@@ -2028,7 +2433,9 @@ async function evaluateAndApplySingle(item, state) {
       const pName = getPlatformLabel(settings, item.platform);
       const titleKey =
         finalStatus === 'hidden'
-          ? 'notifTitleHide'
+          ? item.platform === 'threads'
+            ? 'notifTitleHideEveryone'
+            : 'notifTitleHide'
           : finalStatus === 'collapsed'
             ? 'notifTitleCollapse'
             : 'notifTitleDelete';
@@ -2073,7 +2480,7 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
     const { settings } = state;
     if (!force && !settings.enabled) return { skipped: true };
 
-    const enabledPlatforms = ['weibo', 'x', 'jike'].filter((p) => settings.platforms?.[p]?.enabled);
+    const enabledPlatforms = ['weibo', 'x', 'jike', 'threads'].filter((p) => settings.platforms?.[p]?.enabled);
     appendDebugLog('info', 'poll', 'poll.start', { autoScan, force, enabledPlatforms });
 
     const authInfo = await getAllPlatformAuth(state.jikeAccessToken, state.selfAccounts);
@@ -2081,10 +2488,11 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
       weibo: authInfo.weibo,
       x: authInfo.x,
       jike: authInfo.jike,
+      threads: authInfo.threads,
     };
     state.selfAccounts = authInfo.selfAccounts;
 
-    const platformErrors = { weibo: null, x: null, jike: null };
+    const platformErrors = { weibo: null, x: null, jike: null, threads: null };
     const fetchedAll = [];
 
     // 并行拉取各启用平台，避免单个慢响应阻塞整轮轮询
@@ -2107,6 +2515,8 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
               authInfo.sessions.jike.token,
               state.jikeRefreshToken,
             );
+          } else if (platform === 'threads') {
+            list = await fetchThreadsReceivedReplies(settings.recentWindowHours);
           }
           appendDebugLog('info', 'poll', 'poll.platform_ok', { platform, count: list.length }, Date.now() - pStart);
           return { platform, list, error: null };
@@ -2344,11 +2754,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           onlyEnabled: state.settings.platforms,
           cachedPlatformAuth: state.platformAuth,
         });
-        const platformAuth = { weibo: authInfo.weibo, x: authInfo.x, jike: authInfo.jike };
+        const platformAuth = {
+          weibo: authInfo.weibo,
+          x: authInfo.x,
+          jike: authInfo.jike,
+          threads: authInfo.threads,
+        };
         const authChanged =
           platformAuth.weibo !== state.platformAuth?.weibo ||
           platformAuth.x !== state.platformAuth?.x ||
-          platformAuth.jike !== state.platformAuth?.jike;
+          platformAuth.jike !== state.platformAuth?.jike ||
+          platformAuth.threads !== state.platformAuth?.threads;
         if (authChanged) {
           chrome.storage.local.set({ platformAuth, selfAccounts: authInfo.selfAccounts }).catch(() => {});
         }
@@ -2375,7 +2791,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           }),
           chrome.storage.local.get(['debugLogs']),
         ]);
-        const platformAuth = { weibo: authInfo.weibo, x: authInfo.x, jike: authInfo.jike };
+        const platformAuth = {
+          weibo: authInfo.weibo,
+          x: authInfo.x,
+          jike: authInfo.jike,
+          threads: authInfo.threads,
+        };
         const debugLogCount = Array.isArray(debugMeta.debugLogs) ? debugMeta.debugLogs.length : 0;
         chrome.storage.local.set({ platformAuth, selfAccounts: authInfo.selfAccounts }).catch(() => {});
         const potentialTrolls = computePotentialTrolls(
@@ -2576,7 +2997,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
       if (message?.type === 'VERIFY_CUSTOM_COMMENT') {
         const state = await getState();
-        const platform = ['weibo', 'x', 'jike'].includes(message.platform) ? message.platform : 'weibo';
+        const platform = ['weibo', 'x', 'jike', 'threads'].includes(message.platform)
+          ? message.platform
+          : 'weibo';
         const comment = {
           id: \`verify_\${Date.now()}\`,
           platform,
@@ -2861,6 +3284,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       <div class="platform-cell" id="platWeibo">微博 · …</div>
       <div class="platform-cell" id="platX">X · …</div>
       <div class="platform-cell" id="platJike">即刻 · …</div>
+      <div class="platform-cell" id="platThreads">Threads · …</div>
     </section>
 
     <section class="stats">
@@ -2930,7 +3354,7 @@ h1 { font-size: 16px; font-weight: 700; }
 .toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; cursor: pointer; }
 .platform-strip {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
   margin-top: 10px;
 }
@@ -3024,10 +3448,12 @@ function T(key, vars) {
 function platformName(plat) {
   if (plat === 'x') return T('platformX');
   if (plat === 'jike') return T('platformJike');
+  if (plat === 'threads') return T('platformThreads');
   return T('platformWeibo');
 }
 
-function actionLabel(act) {
+function actionLabel(act, plat) {
+  if (act === 'hidden' && plat === 'threads') return T('statusHiddenEveryone');
   const map = {
     deleted: 'statusDeleted',
     hidden: 'statusHiddenShort',
@@ -3064,7 +3490,9 @@ function renderPlatformCell(el, platId, cfg, loggedIn) {
       ? T('modeShortAutoHide')
       : platId === 'jike'
         ? T('modeShortAutoCollapse')
-        : T('modeShortAutoDelete');
+        : platId === 'threads'
+          ? T('modeShortAutoHideEveryone')
+          : T('modeShortAutoDelete');
   el.className = loggedIn ? 'platform-cell ok' : 'platform-cell';
   el.textContent = loggedIn
     ? T('popupPlatMode', { name, mode: modeText })
@@ -3148,7 +3576,7 @@ function renderStatePayload(payload, opts = {}) {
   const settings = payload.settings || {};
   const stats = payload.stats || { scanned: 0, deleted: 0, hidden: 0, collapsed: 0, flagged: 0, kept: 0 };
   const logs = Array.isArray(payload.logs) ? payload.logs : [];
-  const platformAuth = payload.platformAuth || { weibo: false, x: false, jike: false };
+  const platformAuth = payload.platformAuth || { weibo: false, x: false, jike: false, threads: false };
   const lastCheckAt = payload.lastCheckAt || null;
   const lastError = payload.lastError || null;
 
@@ -3174,6 +3602,7 @@ function renderStatePayload(payload, opts = {}) {
   renderPlatformCell(document.getElementById('platWeibo'), 'weibo', settings.platforms?.weibo, platformAuth?.weibo);
   renderPlatformCell(document.getElementById('platX'), 'x', settings.platforms?.x, platformAuth?.x);
   renderPlatformCell(document.getElementById('platJike'), 'jike', settings.platforms?.jike, platformAuth?.jike);
+  renderPlatformCell(document.getElementById('platThreads'), 'threads', settings.platforms?.threads, platformAuth?.threads);
 
   document.getElementById('statScanned').textContent = String(stats.scanned || 0);
   document.getElementById('statCleaned').textContent = String(
@@ -3209,7 +3638,7 @@ function renderStatePayload(payload, opts = {}) {
     meta.className = 'log-meta';
     const actSpan = document.createElement('span');
     actSpan.className = 'act-' + item.action;
-    actSpan.textContent = actionLabel(item.action);
+    actSpan.textContent = actionLabel(item.action, item.platform);
     const probText = typeof item.isUnfriendlyProb === 'number' ? \` · \${Math.round(item.isUnfriendlyProb * 100)}%\` : '';
     meta.appendChild(actSpan);
     meta.appendChild(document.createTextNode(\` · \${platformName(item.platform)} · @\${item.authorName}\${probText}\`));
@@ -3373,7 +3802,7 @@ if (typeof requestAnimationFrame === 'function') {
           <img src="icons/icon48.png" alt="Troller Breaker" class="brand-icon" />
           <div>
             <div class="brand-name" data-i18n="appName">喷子杀手</div>
-            <div class="brand-sub" data-i18n="brandSub">Troller Breaker · 微博 · X · 即刻</div>
+            <div class="brand-sub" data-i18n="brandSub">Troller Breaker · 微博 · X · 即刻 · Threads</div>
           </div>
         </div>
 
@@ -3438,6 +3867,7 @@ if (typeof requestAnimationFrame === 'function') {
                     <button type="button" class="seg-tab" data-platform="weibo" data-i18n="platformWeibo">微博</button>
                     <button type="button" class="seg-tab" data-platform="x" data-i18n="platformX">X</button>
                     <button type="button" class="seg-tab" data-platform="jike" data-i18n="platformJike">即刻</button>
+                    <button type="button" class="seg-tab" data-platform="threads" data-i18n="platformThreads">Threads</button>
                   </div>
                   <div class="seg-tabs" id="queueFilterTabs" role="tablist" aria-label="Status Filter">
                     <button type="button" class="seg-tab active" data-filter="all" data-i18n="allStatuses">全部状态</button>
@@ -3523,6 +3953,7 @@ if (typeof requestAnimationFrame === 'function') {
                     <button type="button" class="seg-tab" data-tplatform="weibo" data-i18n="platformWeibo">微博</button>
                     <button type="button" class="seg-tab" data-tplatform="x" data-i18n="platformX">X</button>
                     <button type="button" class="seg-tab" data-tplatform="jike" data-i18n="platformJike">即刻</button>
+                    <button type="button" class="seg-tab" data-tplatform="threads" data-i18n="platformThreads">Threads</button>
                   </div>
                 </div>
                 <div class="header-btns">
@@ -3549,6 +3980,7 @@ if (typeof requestAnimationFrame === 'function') {
                   <button type="button" class="btn btn-subtle btn-sm preset-btn" data-preset="weibo" data-i18n="presetWeibo">微博讽刺示例</button>
                   <button type="button" class="btn btn-subtle btn-sm preset-btn" data-preset="x" data-i18n="presetX">X 英文挑刺示例</button>
                   <button type="button" class="btn btn-subtle btn-sm preset-btn" data-preset="jike" data-i18n="presetJike">即刻引战示例</button>
+                  <button type="button" class="btn btn-subtle btn-sm preset-btn" data-preset="threads" data-i18n="presetThreads">Threads 嘲讽</button>
                   <button type="button" class="btn btn-subtle btn-sm preset-btn" data-preset="friendly" data-i18n="presetFriendly">友善交流示例</button>
                 </div>
               </div>
@@ -3561,6 +3993,7 @@ if (typeof requestAnimationFrame === 'function') {
                       <option value="weibo" data-i18n="verifyOptWeibo">微博（不友善→删除）</option>
                       <option value="x" data-i18n="verifyOptX">X（不友善→Hide reply）</option>
                       <option value="jike" data-i18n="verifyOptJike">即刻（不友善→折叠 + 不再通知）</option>
+                      <option value="threads" data-i18n="verifyOptThreads">Threads（不友善→对所有人隐藏）</option>
                     </select>
                   </div>
                   <div class="field">
@@ -3596,6 +4029,7 @@ if (typeof requestAnimationFrame === 'function') {
                     <button type="button" class="seg-tab" data-lplatform="weibo" data-i18n="platformWeibo">微博</button>
                     <button type="button" class="seg-tab" data-lplatform="x" data-i18n="platformX">X</button>
                     <button type="button" class="seg-tab" data-lplatform="jike" data-i18n="platformJike">即刻</button>
+                    <button type="button" class="seg-tab" data-lplatform="threads" data-i18n="platformThreads">Threads</button>
                   </div>
                   <div class="seg-tabs" id="logStatusTabs">
                     <button type="button" class="seg-tab active" data-status="all" data-i18n="allStatuses">全部状态</button>
@@ -3749,6 +4183,20 @@ if (typeof requestAnimationFrame === 'function') {
                     <select id="modeJike" class="mode-select">
                       <option value="auto" data-i18n="modeOptAutoCollapse">清理模式（自动折叠+不再通知）</option>
                       <option value="spare" data-i18n="modeOptSpareCollapse">标记模式（仅标记，不折叠）</option>
+                    </select>
+                  </div>
+
+                  <div class="platform-config-row">
+                    <div class="platform-info">
+                      <label class="checkbox-label">
+                        <input id="enableThreads" type="checkbox" />
+                        <span class="platform-name" data-i18n="platformThreadsFull">Threads（threads.com）</span>
+                      </label>
+                      <div id="authThreadsHint" class="field-hint" data-i18n="authDetecting">正在检查登录状态…</div>
+                    </div>
+                    <select id="modeThreads" class="mode-select">
+                      <option value="auto" data-i18n="modeOptAutoHideEveryone">清理模式（自动对所有人隐藏）</option>
+                      <option value="spare" data-i18n="modeOptSpareHideEveryone">标记模式（仅标记，不隐藏）</option>
                     </select>
                   </div>
                 </div>
@@ -4015,6 +4463,20 @@ if (typeof requestAnimationFrame === 'function') {
                 </div>
               </label>
               <select id="obModeJike" class="ob-mode-select">
+                <option value="spare" data-i18n="obModeShortSpare">标记模式（仅标记）</option>
+                <option value="auto" data-i18n="obModeShortAuto">自动模式（清理）</option>
+              </select>
+            </div>
+
+            <div class="ob-platform-row">
+              <label class="ob-platform-check">
+                <input id="obEnableThreads" type="checkbox" checked />
+                <div>
+                  <div class="ob-platform-name" data-i18n="platformThreadsFull">Threads（threads.com）</div>
+                  <div class="ob-platform-sub" data-i18n="obPlatformActionThreads">自动对所有人隐藏 (Hide for everyone) / 仅标记</div>
+                </div>
+              </label>
+              <select id="obModeThreads" class="ob-mode-select">
                 <option value="spare" data-i18n="obModeShortSpare">标记模式（仅标记）</option>
                 <option value="auto" data-i18n="obModeShortAuto">自动模式（清理）</option>
               </select>
@@ -4320,6 +4782,7 @@ body {
 .row-platform.plat-weibo { color: #d93829; }
 .row-platform.plat-x { color: #0f172a; }
 .row-platform.plat-jike { color: #b45309; }
+.row-platform.plat-threads { color: #334155; }
 .row-author { font-weight: 600; color: #0f172a; }
 .row-text { margin-top: 6px; font-size: 14px; color: #0f172a; word-break: break-word; }
 .queue-row.deleted .row-text { color: #94a3b8; text-decoration: line-through; }
@@ -4721,6 +5184,12 @@ const PRESETS = {
     post: '独立开发三个月复盘：从 0 到前 100 位付费用户踩过的 4 个坑。',
     text: '真服了，这种小学生常识还当干货发圈子？为了蹭精选脸都不要了吧。',
   },
+  threads: {
+    platform: 'threads',
+    author: 'cynical_threader',
+    post: '最近用新工具重写了个人博客的评论同步流，延迟降了一半。',
+    text: '是谁给你的勇气把这种半吊子体验拿出来教人？纯属浪费大家时间，赶紧删了吧。',
+  },
   friendly: {
     platform: 'weibo',
     author: '晴天小筑',
@@ -4790,10 +5259,14 @@ function sleep(ms) {
 function getPlatformMeta(plat) {
   if (plat === 'x') return { label: T('platformX'), rowAction: T('btnHideReply'), cls: 'plat-x' };
   if (plat === 'jike') return { label: T('platformJike'), rowAction: T('btnCollapseMute'), cls: 'plat-jike' };
+  if (plat === 'threads') return { label: T('platformThreads'), rowAction: T('btnHideEveryone'), cls: 'plat-threads' };
   return { label: T('platformWeibo'), rowAction: T('btnDelete'), cls: 'plat-weibo' };
 }
 
-function getStatusMeta(status) {
+function getStatusMeta(status, plat) {
+  if (status === 'hidden' && plat === 'threads') {
+    return { label: T('statusHiddenEveryone'), cls: 'st-hidden' };
+  }
   const map = {
     pending: { key: 'statusPending', cls: 'st-pending' },
     deleted: { key: 'statusDeleted', cls: 'st-deleted' },
@@ -4944,7 +5417,7 @@ function renderSidebarAndKpis() {
     model: activeProv.model,
   });
 
-  const authSummary = ['weibo', 'x', 'jike']
+  const authSummary = ['weibo', 'x', 'jike', 'threads']
     .map((p) => \`\${getPlatformMeta(p).label}:\${platformAuth?.[p] ? T('sidebarLoggedIn') : T('sidebarLoggedOut')}\`)
     .join(' · ');
   document.getElementById('sidebarAuthStatus').textContent = authSummary;
@@ -4970,7 +5443,7 @@ function renderSidebarAndKpis() {
   });
   document.getElementById('kpiFlagged').textContent = String(flaggedCount);
 
-  const enabledLabels = ['weibo', 'x', 'jike']
+  const enabledLabels = ['weibo', 'x', 'jike', 'threads']
     .filter((p) => settings.platforms?.[p]?.enabled)
     .map((p) => getPlatformMeta(p).label);
   document.getElementById('kpiActivePlatformsSub').textContent =
@@ -5073,7 +5546,7 @@ function renderQueue() {
     const body = document.createElement('div');
     body.className = 'row-body';
 
-    const stMeta = getStatusMeta(item.status);
+    const stMeta = getStatusMeta(item.status, plat);
     const meta = document.createElement('div');
     meta.className = 'row-meta';
     meta.innerHTML = \`<span class="row-platform \${platMeta.cls}">\${escapeHtml(platMeta.label)}</span><span>·</span><span class="row-author">@\${escapeHtml(item.authorName)}</span><span>·</span><span class="mono">\${fmtTime(item.createdAt)}</span><span>·</span><span>\${escapeHtml(item.sourceLabel || platMeta.label)}</span><span>·</span><span class="\${stMeta.cls}">\${escapeHtml(stMeta.label)}</span>\`;
@@ -5176,7 +5649,11 @@ function renderQueue() {
       enforceBtn.addEventListener('click', async () => {
         enforceBtn.disabled = true;
         enforceBtn.textContent =
-          plat === 'x' ? T('btnHiding') : plat === 'jike' ? T('btnCollapsing') : T('btnDeleting');
+          plat === 'x' || plat === 'threads'
+            ? T('btnHiding')
+            : plat === 'jike'
+              ? T('btnCollapsing')
+              : T('btnDeleting');
         const res = await chrome.runtime.sendMessage({
           type: 'ENFORCE_COMMENTS_BATCH',
           items: [{ id: item.id, platform: plat }],
@@ -5184,11 +5661,13 @@ function renderQueue() {
         if (!res?.ok) showAlert((res?.errors || [T('alertOpFail')]).join('; '));
         else {
           showAlert(
-            plat === 'x'
-              ? T('alertHiddenOk')
-              : plat === 'jike'
-                ? T('alertCollapsedOk')
-                : T('alertDeletedOk'),
+            plat === 'threads'
+              ? T('alertHiddenEveryoneOk')
+              : plat === 'x'
+                ? T('alertHiddenOk')
+                : plat === 'jike'
+                  ? T('alertCollapsedOk')
+                  : T('alertDeletedOk'),
             true,
           );
         }
@@ -5213,6 +5692,9 @@ function buildTrollProfileUrl(entry) {
   }
   if (entry.platform === 'jike' && entry.authorUid) {
     return \`https://web.okjike.com/u/\${encodeURIComponent(entry.authorUid)}\`;
+  }
+  if (entry.platform === 'threads' && entry.authorName) {
+    return \`https://www.threads.com/@\${encodeURIComponent(String(entry.authorName).replace(/^@/, ''))}\`;
   }
   return '';
 }
@@ -5286,7 +5768,7 @@ function renderTrolls() {
       for (const s of entry.recentSamples.slice(0, 3)) {
         const sRow = document.createElement('div');
         sRow.className = 'troll-sample-row';
-        const stLabel = getStatusMeta(s.status).label;
+        const stLabel = getStatusMeta(s.status, entry.platform).label;
         const probText =
           typeof s.unfriendlyProb === 'number' ? \` · \${Math.round(s.unfriendlyProb * 100)}%\` : '';
         sRow.innerHTML = \`<span class="troll-sample-text">\${escapeHtml(s.text)}</span><span class="troll-sample-meta mono"><strong class="st-deleted">\${escapeHtml(stLabel)}</strong>\${probText} · \${fmtTime(s.time)}</span>\`;
@@ -5367,7 +5849,7 @@ function renderLogs() {
 
   for (const row of filtered) {
     const platMeta = getPlatformMeta(row.platform || 'weibo');
-    const st = getStatusMeta(row.action);
+    const st = getStatusMeta(row.action, row.platform || 'weibo');
     const tr = document.createElement('tr');
     tr.innerHTML = \`
       <td class="mono">\${fmtTime(row.time)}</td>
@@ -5441,6 +5923,12 @@ function hydrateSettingsForm() {
     ? T('authJikeOk')
     : T('authJikeNo');
 
+  document.getElementById('enableThreads').checked = Boolean(settings.platforms?.threads?.enabled);
+  document.getElementById('modeThreads').value = settings.platforms?.threads?.mode || 'auto';
+  document.getElementById('authThreadsHint').textContent = platformAuth?.threads
+    ? T('authThreadsOk')
+    : T('authThreadsNo');
+
   document.getElementById('thresholdRange').value = String(settings.unfriendlyThreshold);
   document.getElementById('thresholdVal').textContent = Math.round(settings.unfriendlyThreshold * 100) + '%';
   document.getElementById('hostilityRange').value = String(settings.minHostilityScore);
@@ -5453,7 +5941,7 @@ function hydrateSettingsForm() {
   document.getElementById('notifyToggle').checked = Boolean(settings.notifyOnDelete);
   document.getElementById('autoWhitelistSelfToggle').checked = settings.autoWhitelistSelf !== false;
 
-  const selfParts = ['weibo', 'x', 'jike']
+  const selfParts = ['weibo', 'x', 'jike', 'threads']
     .map((p) => {
       const info = selfAccounts?.[p];
       const display = info?.name || info?.uid || '';
@@ -5855,7 +6343,7 @@ document.getElementById('verifyForm').addEventListener('submit', async (e) => {
   }
   showAlert('');
   const { decision, verdict, skippedModel } = res;
-  const stMeta = getStatusMeta(verdict.actionStatus);
+  const stMeta = getStatusMeta(verdict.actionStatus, platform);
   const platLabel = getPlatformMeta(platform).label;
   if (skippedModel || !decision) {
     box.hidden = false;
@@ -5956,7 +6444,7 @@ document.getElementById('exportCsvBtn').addEventListener('click', () => {
     getCategoryLabel(r.category),
     typeof r.isUnfriendlyProb === 'number' ? (r.isUnfriendlyProb * 100).toFixed(1) + '%' : '-',
     typeof r.hostilityScore === 'number' ? r.hostilityScore.toFixed(2) : '-',
-    getStatusMeta(r.action).label,
+    getStatusMeta(r.action, r.platform || 'weibo').label,
   ]);
   const csv = '\\uFEFF' + [header, ...rows].map((row) => row.map((v) => '"' + String(v ?? '').replace(/"/g, '""') + '"').join(',')).join('\\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -6063,6 +6551,10 @@ document.getElementById('settingsForm').addEventListener('submit', async (e) => 
           jike: {
             enabled: document.getElementById('enableJike').checked,
             mode: document.getElementById('modeJike').value,
+          },
+          threads: {
+            enabled: document.getElementById('enableThreads').checked,
+            mode: document.getElementById('modeThreads').value,
           },
         },
         unfriendlyThreshold: Number(document.getElementById('thresholdRange').value),
@@ -6172,6 +6664,7 @@ function syncObPlatformRows() {
     ['obEnableWeibo', 'obModeWeibo'],
     ['obEnableX', 'obModeX'],
     ['obEnableJike', 'obModeJike'],
+    ['obEnableThreads', 'obModeThreads'],
   ];
   for (const [chkId, selId] of pairs) {
     const chk = document.getElementById(chkId);
@@ -6220,11 +6713,12 @@ function renderOnboardingStep() {
       ['obEnableWeibo', 'obModeWeibo', T('platformWeibo')],
       ['obEnableX', 'obModeX', T('platformX')],
       ['obEnableJike', 'obModeJike', T('platformJike')],
+      ['obEnableThreads', 'obModeThreads', T('platformThreads')],
     ]
       .filter(([chkId]) => document.getElementById(chkId).checked)
       .map(([, selId, label]) => {
         const modeVal = document.getElementById(selId).value;
-        return label + ' (' + (modeVal === 'auto' ? T('modeAutoShort') : T('modeSpareShort')) + ')';
+        return label + ' (' + (modeVal === 'auto' ? T('obModeShortAuto') : T('obModeShortSpare')) + ')';
       });
     document.getElementById('obSummaryPlatforms').textContent =
       platSummary.length > 0 ? platSummary.join(' · ') : T('obSummaryNonePlatform');
@@ -6247,6 +6741,7 @@ function openOnboarding(startStep = 1) {
     weibo: { enabled: true, mode: 'spare' },
     x: { enabled: true, mode: 'spare' },
     jike: { enabled: true, mode: 'spare' },
+    threads: { enabled: true, mode: 'spare' },
   };
   document.getElementById('obEnableWeibo').checked = plats.weibo?.enabled !== false;
   document.getElementById('obModeWeibo').value = plats.weibo?.mode === 'auto' ? 'auto' : 'spare';
@@ -6254,6 +6749,8 @@ function openOnboarding(startStep = 1) {
   document.getElementById('obModeX').value = plats.x?.mode === 'auto' ? 'auto' : 'spare';
   document.getElementById('obEnableJike').checked = plats.jike?.enabled !== false;
   document.getElementById('obModeJike').value = plats.jike?.mode === 'auto' ? 'auto' : 'spare';
+  document.getElementById('obEnableThreads').checked = plats.threads?.enabled !== false;
+  document.getElementById('obModeThreads').value = plats.threads?.mode === 'auto' ? 'auto' : 'spare';
   syncObPlatformRows();
 
   const dp = s?.decisionProvider || { activeProvider: 'gemini', providers: {} };
@@ -6303,6 +6800,10 @@ async function persistOnboardingChoice(skipped) {
     jike: {
       enabled: document.getElementById('obEnableJike').checked,
       mode: document.getElementById('obModeJike').value === 'auto' ? 'auto' : 'spare',
+    },
+    threads: {
+      enabled: document.getElementById('obEnableThreads').checked,
+      mode: document.getElementById('obModeThreads').value === 'auto' ? 'auto' : 'spare',
     },
   };
 
@@ -6357,7 +6858,7 @@ document.getElementById('obBack3Btn').addEventListener('click', () => {
   onboardingStep = 2;
   renderOnboardingStep();
 });
-for (const chkId of ['obEnableWeibo', 'obEnableX', 'obEnableJike']) {
+for (const chkId of ['obEnableWeibo', 'obEnableX', 'obEnableJike', 'obEnableThreads']) {
   document.getElementById(chkId).addEventListener('change', syncObPlatformRows);
 }
 document.getElementById('obProviderSelect').addEventListener('change', (e) => {
@@ -6390,13 +6891,13 @@ switchPage(PAGE_TITLE_KEYS[initialHash] ? initialHash : 'queue');
 refreshState(true);
 `;
 
-  const readmeMd = `# 喷子杀手 / Troller Breaker Chrome Extension (v1.0.0 · BYOK)
+  const readmeMd = `# 喷子杀手 / Troller Breaker Chrome Extension (v1.1.0 · BYOK)
 
 > 不是为了“审查”，而是为了维护讨论，拒绝阴阳怪气。  
 > Built to protect real discussions—not to censor different opinions.
 
 ## 核心特性 / Highlights
-- **三平台评论管理 / Multi-Platform**: 支持 **微博（自动删评）**、**X（自动隐藏回复）** 与 **即刻（自动折叠 + 不再通知）**，每个平台可单独开启或关闭，并选择 **清理模式 / Auto-Clean** 或 **标记模式 / Flag Only**。
+- **四平台评论管理 / Multi-Platform**: 支持 **微博（自动删评）**、**X（自动隐藏回复）**、**即刻（自动折叠 + 不再通知）** 与 **Threads（自动对所有人隐藏 / Hide for everyone）**，每个平台可单独开启或关闭，并选择 **清理模式 / Auto-Clean** 或 **标记模式 / Flag Only**。
 - **后台定时检查 / Auto-Check Schedule**: 支持每 **1 / 5（推荐）/ 10 / 15 分钟** 自动检查新评论，全部汇总到统一的 **评论队列 / Comment Queue**。
 - **多 AI 模型支持（模型 · Base URL · Key）**: 支持 **Gemini Decision**（默认优先调用 Decision 2，限额满后自动降级至 Decision 1，Google 免费层级每个 Key 每日各 1 万次，单 Key 满足每日 2 万条评论检查）、**OpenAI Decisions API** 与 **TypeSafe Jev**，默认填好三家官方 Base URL，可手动修改为中转站或本地代理（如 \`http://127.0.0.1:...\`）。
 - **中英文界面切换 / Bilingual i18n**: 默认跟随浏览器语言，可在「设置 / Settings」随时切换简体中文或 English。
@@ -6423,7 +6924,7 @@ refreshState(true);
     {
       path: 'manifest.json',
       language: 'json',
-      description: 'Chrome Manifest V3 插件清单（v1.0.0，多 AI 模型、中英文界面与自定义 Base URL 权限）',
+      description: 'Chrome Manifest V3 插件清单（v1.1.0，支持微博 / X / 即刻 / Threads、多 AI 模型与中英文界面）',
       content: manifestJson,
     },
     {
@@ -6436,7 +6937,7 @@ refreshState(true);
     {
       path: 'background.js',
       language: 'javascript',
-      description: '后台定时拉取评论、AI 模型检测、白名单、潜在喷子统计及微博删评 / X 隐藏 / 即刻折叠免打扰',
+      description: '后台定时拉取评论、AI 模型检测、白名单、潜在喷子统计及微博删评 / X 隐藏 / 即刻折叠免打扰 / Threads 对所有人隐藏',
       content: backgroundJs,
     },
     {
@@ -6484,7 +6985,7 @@ refreshState(true);
     {
       path: 'README.md',
       language: 'markdown',
-      description: 'v1.0.0 中英文安装与使用说明',
+      description: 'v1.1.0 中英文安装与使用说明',
       content: readmeMd,
     },
   ];

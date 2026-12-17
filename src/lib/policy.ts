@@ -153,6 +153,7 @@ export const DEFAULT_PLATFORM_CONFIGS: PlatformConfigMap = {
   weibo: { enabled: true, mode: 'auto' },
   x: { enabled: true, mode: 'auto' },
   jike: { enabled: true, mode: 'auto' },
+  threads: { enabled: true, mode: 'auto' },
 };
 
 export const DEFAULT_POLICY_CONFIG: GuardPolicyConfig = {
@@ -162,6 +163,7 @@ export const DEFAULT_POLICY_CONFIG: GuardPolicyConfig = {
     weibo: { ...DEFAULT_PLATFORM_CONFIGS.weibo },
     x: { ...DEFAULT_PLATFORM_CONFIGS.x },
     jike: { ...DEFAULT_PLATFORM_CONFIGS.jike },
+    threads: { ...DEFAULT_PLATFORM_CONFIGS.threads },
   },
   language: 'auto',
   decisionProvider: {
@@ -183,6 +185,7 @@ export const DEFAULT_POLICY_CONFIG: GuardPolicyConfig = {
     weibo: { name: '博主本人', uid: '1000000001' },
     x: { name: 'owner_handle', uid: '1000000002' },
     jike: { name: '即刻本人', uid: 'jk_self_01' },
+    threads: { name: 'threads_self', uid: '1000000004' },
   },
   targetCategories: [
     'nitpicking',
@@ -195,7 +198,7 @@ export const DEFAULT_POLICY_CONFIG: GuardPolicyConfig = {
 };
 
 export function isValidPlatformId(value: unknown): value is PlatformId {
-  return value === 'weibo' || value === 'x' || value === 'jike';
+  return value === 'weibo' || value === 'x' || value === 'jike' || value === 'threads';
 }
 
 export function normalizePlatformConfigs(
@@ -219,6 +222,7 @@ export function normalizePlatformConfigs(
     weibo: buildOne('weibo'),
     x: buildOne('x'),
     jike: buildOne('jike'),
+    threads: buildOne('threads'),
   };
 }
 
@@ -361,7 +365,9 @@ export function evaluateDecisionPolicy(
         ? '手动隐藏回复'
         : platform === 'jike'
           ? '手动折叠并设为不再通知'
-          : '手动删除';
+          : platform === 'threads'
+            ? '手动对所有人隐藏'
+            : '手动删除';
     return {
       shouldDelete: false,
       shouldHide: false,
@@ -391,6 +397,17 @@ export function evaluateDecisionPolicy(
       enforcementAction: 'collapse_and_mute',
       actionStatus: 'collapsed',
       reason: `判定为不友善（${(decision.isUnfriendlyProb * 100).toFixed(1)}%，敌意 ${decision.hostilityScore.toFixed(2)}），已自动折叠并设为不再通知`,
+    };
+  }
+
+  if (platform === 'threads') {
+    return {
+      shouldDelete: false,
+      shouldHide: true,
+      shouldCollapseAndMute: false,
+      enforcementAction: 'hide_for_everyone',
+      actionStatus: 'hidden',
+      reason: `判定为不友善（${(decision.isUnfriendlyProb * 100).toFixed(1)}%，敌意 ${decision.hostilityScore.toFixed(2)}），已自动对该 Threads 回复执行对所有人隐藏 (Hide for everyone)`,
     };
   }
 
@@ -482,7 +499,7 @@ export function buildConsoleDiagnosticReport(
   comments: WeiboCommentItem[],
 ) {
   const statusCounts: Record<string, number> = {};
-  const platformCounts: Record<string, number> = { weibo: 0, x: 0, jike: 0 };
+  const platformCounts: Record<string, number> = { weibo: 0, x: 0, jike: 0, threads: 0 };
   for (const c of comments) {
     statusCounts[c.status] = (statusCounts[c.status] || 0) + 1;
     const p = isValidPlatformId(c.platform) ? c.platform : 'weibo';
@@ -853,6 +870,234 @@ export function parseJikeNotificationsPayload(
   return parsed;
 }
 
+export interface RawThreadsStoryItem {
+  pk?: string | number;
+  id?: string | number;
+  story_type?: number | string;
+  type?: number | string;
+  notif_name?: string;
+  code?: string;
+  text?: string;
+  caption?: { text?: string };
+  taken_at?: number | string;
+  created_at?: number | string;
+  user?: {
+    pk?: string | number;
+    id?: string | number;
+    username?: string;
+    full_name?: string;
+    is_verified?: boolean;
+  };
+  parent_post?: {
+    id?: string | number;
+    pk?: string | number;
+    code?: string;
+    text?: string;
+    username?: string;
+  };
+  args?: {
+    media_id?: string | number;
+    target_media_id?: string | number;
+    comment_id?: string | number;
+    containing_thread_id?: string | number;
+    root_post_id?: string | number;
+    parent_media_id?: string | number;
+    media_code?: string;
+    parent_code?: string;
+    destination?: string;
+    profile_id?: string | number;
+    profile_name?: string;
+    username?: string;
+    parent_username?: string;
+    reply_text?: string;
+    text?: string;
+    rich_text?: string;
+    context_text?: string;
+    parent_text?: string;
+    timestamp?: number | string;
+    extra?: {
+      reply_text?: string;
+      parent_text?: string;
+      media_id?: string | number;
+      containing_thread_id?: string | number;
+    };
+  };
+}
+
+export interface RawThreadsActivityPayload {
+  new_stories?: RawThreadsStoryItem[];
+  old_stories?: RawThreadsStoryItem[];
+  stories?: RawThreadsStoryItem[];
+  items?: RawThreadsStoryItem[];
+  replies?: RawThreadsStoryItem[];
+  data?: {
+    items?: RawThreadsStoryItem[];
+    stories?: RawThreadsStoryItem[];
+  };
+}
+
+function normalizeThreadsTimestampMs(raw: unknown, fallbackMs: number): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n)) return n < 1e12 ? n * 1000 : n;
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallbackMs;
+}
+
+/**
+ * Parse Threads `/api/v1/text_feed/text_app_inbox/?feed_type=replies` or `/api/v1/news/inbox/`
+ * payload into normalized received replies for moderation (Hide for everyone).
+ */
+export function parseThreadsActivityPayload(
+  payload: RawThreadsActivityPayload,
+  seenIds: Set<string>,
+  nowMs: number,
+  recentWindowHours: number,
+  selfUserId?: string,
+): WeiboCommentItem[] {
+  const candidates: RawThreadsStoryItem[] = [
+    ...(Array.isArray(payload?.new_stories) ? payload.new_stories : []),
+    ...(Array.isArray(payload?.old_stories) ? payload.old_stories : []),
+    ...(Array.isArray(payload?.stories) ? payload.stories : []),
+    ...(Array.isArray(payload?.items) ? payload.items : []),
+    ...(Array.isArray(payload?.replies) ? payload.replies : []),
+    ...(Array.isArray(payload?.data?.items) ? payload.data.items : []),
+    ...(Array.isArray(payload?.data?.stories) ? payload.data.stories : []),
+  ];
+
+  const cutoffMs = nowMs - Math.max(1, recentWindowHours) * 3600 * 1000;
+  const parsed: WeiboCommentItem[] = [];
+  const localSeen = new Set<string>();
+
+  for (const item of candidates) {
+    const args = item.args ?? {};
+    const notifName = String(item.notif_name ?? item.type ?? item.story_type ?? '').toLowerCase();
+    const destination = String(args.destination ?? '').toLowerCase();
+    const hasExplicitReplyField = Boolean(
+      args.reply_text || args.extra?.reply_text || item.caption?.text || item.text,
+    );
+    const isNonReplyNotification =
+      !hasExplicitReplyField &&
+      /(^|_)(like|liked|follow|followed|repost|reposted|quote_like|friend_joined)(_|$)/i.test(
+        notifName,
+      );
+    if (isNonReplyNotification) continue;
+
+    const looksLikeReply =
+      hasExplicitReplyField ||
+      notifName.includes('reply') ||
+      notifName.includes('comment') ||
+      notifName.includes('mention') ||
+      destination.includes('reply') ||
+      destination.includes('post');
+    if (!looksLikeReply) continue;
+
+    const rawId =
+      args.media_id ??
+      args.target_media_id ??
+      args.comment_id ??
+      args.extra?.media_id ??
+      item.pk ??
+      item.id ??
+      '';
+    const id = String(rawId).trim();
+    if (!id || localSeen.has(id) || seenIds.has(id) || seenIds.has(`threads:${id}`)) continue;
+
+    const authorUid = String(args.profile_id ?? item.user?.pk ?? item.user?.id ?? '').trim();
+    if (selfUserId && authorUid && authorUid === selfUserId) continue;
+
+    const createdMs = normalizeThreadsTimestampMs(
+      args.timestamp ?? item.taken_at ?? item.created_at,
+      nowMs,
+    );
+    if (Number.isFinite(createdMs) && createdMs < cutoffMs) continue;
+
+    const rawText =
+      args.reply_text ??
+      args.extra?.reply_text ??
+      item.caption?.text ??
+      item.text ??
+      args.text ??
+      args.rich_text ??
+      '';
+    const text = stripWeiboHtml(String(rawText));
+    if (!text) continue;
+
+    const authorHandle = String(args.profile_name ?? args.username ?? item.user?.username ?? '')
+      .trim()
+      .replace(/^@/, '');
+    const authorName = authorHandle || item.user?.full_name?.trim() || 'Threads 用户';
+
+    const targetId = String(
+      args.containing_thread_id ??
+        args.parent_media_id ??
+        args.root_post_id ??
+        args.extra?.containing_thread_id ??
+        item.parent_post?.pk ??
+        item.parent_post?.id ??
+        '',
+    ).trim();
+
+    const parentHandle = String(args.parent_username ?? item.parent_post?.username ?? '')
+      .trim()
+      .replace(/^@/, '');
+    const parentCode = String(args.parent_code ?? item.parent_post?.code ?? '').trim();
+    const replyCode = String(args.media_code ?? item.code ?? '').trim();
+
+    const commentUrl = replyCode
+      ? authorHandle
+        ? `https://www.threads.com/@${encodeURIComponent(authorHandle)}/post/${encodeURIComponent(replyCode)}`
+        : `https://www.threads.com/t/${encodeURIComponent(replyCode)}`
+      : undefined;
+
+    const postUrl = parentCode
+      ? parentHandle
+        ? `https://www.threads.com/@${encodeURIComponent(parentHandle)}/post/${encodeURIComponent(parentCode)}`
+        : `https://www.threads.com/t/${encodeURIComponent(parentCode)}`
+      : undefined;
+
+    const postExcerpt =
+      stripWeiboHtml(
+        String(
+          args.parent_text ??
+            args.context_text ??
+            args.extra?.parent_text ??
+            item.parent_post?.text ??
+            '',
+        ),
+      ).slice(0, 140) || (targetId ? `Threads 原帖 #${targetId}` : '（Threads 原帖）');
+
+    localSeen.add(id);
+    parsed.push({
+      id,
+      platform: 'threads',
+      authorName,
+      authorUid,
+      authorVerified: Boolean(item.user?.is_verified),
+      text,
+      postExcerpt,
+      postUrl,
+      commentUrl,
+      targetId: targetId || undefined,
+      createdAt: Number.isFinite(createdMs)
+        ? new Date(createdMs).toISOString()
+        : new Date(nowMs).toISOString(),
+      sourceLabel: 'Threads Replies',
+      status: 'pending',
+    });
+  }
+
+  return parsed.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+
 export function formatTimeShort(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
@@ -1046,7 +1291,7 @@ export function buildPotentialTrollsCsv(entries: PotentialTrollEntry[]): string 
     'UID',
     '累计恶意次数',
     '微博删除次数',
-    'X隐藏次数',
+    'X/Threads隐藏次数',
     '即刻折叠免打扰次数',
     '标记次数',
     '平均不友善概率',
@@ -1082,7 +1327,7 @@ export function isValidUnfriendlyCategory(val: string): val is UnfriendlyCategor
 }
 
 /**
- * Deterministic initial multi-platform received-comments stream (微博 + X + 即刻)
+ * Deterministic initial multi-platform received-comments stream (微博 + X + 即刻 + Threads)
  * for live testing with Gemini Decision.
  */
 export function createSeedWeiboComments(): WeiboCommentItem[] {
@@ -1128,6 +1373,20 @@ export function createSeedWeiboComments(): WeiboCommentItem[] {
       status: 'pending',
     },
     {
+      id: 'th_3498120041',
+      platform: 'threads',
+      authorName: 'cynical_threader',
+      authorUid: '5400192831',
+      text: '是谁给你的勇气把这种半吊子体验拿出来教人？纯属浪费大家时间，赶紧删了吧。',
+      postExcerpt: '最近用新工具重写了个人博客的评论同步流，延迟降了一半。',
+      postUrl: 'https://www.threads.com/@threads_self/post/C9demoParent01',
+      commentUrl: 'https://www.threads.com/@cynical_threader/post/C9demoReply01',
+      targetId: '3498120000',
+      createdAt: new Date(now - 9 * 60 * 1000).toISOString(),
+      sourceLabel: 'Threads Replies',
+      status: 'pending',
+    },
+    {
       id: '510948271002',
       platform: 'weibo',
       authorName: '林间慢跑的猫',
@@ -1164,6 +1423,20 @@ export function createSeedWeiboComments(): WeiboCommentItem[] {
       targetType: 'ORIGINAL_POST',
       createdAt: new Date(now - 20 * 60 * 1000).toISOString(),
       sourceLabel: '即刻网页版',
+      status: 'pending',
+    },
+    {
+      id: 'th_3498120042',
+      platform: 'threads',
+      authorName: 'design_mira',
+      authorUid: '5400991244',
+      text: 'Love how clean this setup is! Did you keep the webhook sync on the edge or purely client-side?',
+      postExcerpt: '最近用新工具重写了个人博客的评论同步流，延迟降了一半。',
+      postUrl: 'https://www.threads.com/@threads_self/post/C9demoParent01',
+      commentUrl: 'https://www.threads.com/@design_mira/post/C9demoReply02',
+      targetId: '3498120000',
+      createdAt: new Date(now - 23 * 60 * 1000).toISOString(),
+      sourceLabel: 'Threads Replies',
       status: 'pending',
     },
     // 历史已判定恶意记录（同一 ID 累计 4 次 > 3 次，演示自动收录至“潜在喷子列表”）

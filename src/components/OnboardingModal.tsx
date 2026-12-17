@@ -64,6 +64,7 @@ export function OnboardingModal({
       weibo: { ...policy.platforms.weibo },
       x: { ...policy.platforms.x },
       jike: { ...policy.platforms.jike },
+      threads: { ...policy.platforms.threads },
     });
     // 默认推荐选中 Gemini Decision（优先 Decision 2，自动降级 Decision 1）
     setActiveProvider('gemini');
@@ -307,7 +308,7 @@ export function OnboardingModal({
               </p>
               <p>
                 <strong className="text-slate-800">自动模式（清理模式）：</strong>
-                检测到不友善评论后自动执行平台对应操作（微博删评 · X 隐藏回复 · 即刻折叠并设为不再通知）。
+                检测到不友善评论后自动执行平台对应操作（微博删评 · X 隐藏回复 · 即刻折叠并设为不再通知 · Threads 对所有人隐藏）。
               </p>
             </div>
 
@@ -320,7 +321,9 @@ export function OnboardingModal({
                     ? '自动删评 / 仅标记'
                     : pid === 'x'
                       ? '自动隐藏回复 (Hide reply) / 仅标记'
-                      : '自动折叠 + 不再通知 / 仅标记';
+                      : pid === 'threads'
+                        ? '自动对所有人隐藏 (Hide for everyone) / 仅标记'
+                        : '自动折叠 + 不再通知 / 仅标记';
                 return (
                   <div
                     key={pid}

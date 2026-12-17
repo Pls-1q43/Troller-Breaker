@@ -114,7 +114,7 @@ export function PolicyView({ policy, comments, onUpdatePolicy, onResetPolicy }: 
     e.preventDefault();
     const cleaned = newWhitelist.trim().replace(/^@/, '');
     if (!cleaned) {
-      setWhitelistError('请输入要加入白名单的微博昵称、X Handle 或即刻用户名。');
+      setWhitelistError('请输入要加入白名单的微博昵称、X / Threads Handle 或即刻用户名。');
       return;
     }
     if (policy.whitelistUsers.includes(cleaned)) {
@@ -511,7 +511,7 @@ export function PolicyView({ policy, comments, onUpdatePolicy, onResetPolicy }: 
             自动跳过我自己的账号
           </label>
           <p className="pl-6 text-xs text-slate-500">
-            插件会自动识别当前登录的微博、X 和即刻本人账号，自己回复评论不会被检测或误删。
+            插件会自动识别当前登录的微博、X、即刻与 Threads 本人账号，自己回复评论不会被检测或误处理。
           </p>
         </div>
 
@@ -524,7 +524,7 @@ export function PolicyView({ policy, comments, onUpdatePolicy, onResetPolicy }: 
               setNewWhitelist(e.target.value);
               if (whitelistError) setWhitelistError(null);
             }}
-            placeholder="输入微博昵称、X Handle（不带 @）或即刻用户名"
+            placeholder="输入微博昵称、X / Threads Handle（不带 @）或即刻用户名"
             className="flex-1 h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
           />
           <button

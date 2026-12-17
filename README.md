@@ -1,8 +1,8 @@
 <div align="center">
   <img src="public/icons/icon128.png" alt="喷子杀手 Troller Breaker Logo" width="88" height="88" />
   <h1>喷子杀手 · Troller Breaker</h1>
-  <p><strong>微博自动删评 · X 原生隐藏回复 · 即刻折叠免打扰 — 面向创作者的开源 AI 评论区守护 Chrome 插件（v1.0.0 · 严格 BYOK）</strong></p>
-  <p><em>AI-powered comment moderator for Weibo, X (Twitter), and Jike — built to protect real discussions, not to censor different opinions.</em></p>
+  <p><strong>微博自动删评 · X 原生隐藏回复 · 即刻折叠免打扰 · Threads 对所有人隐藏 — 面向创作者的开源 AI 评论区守护 Chrome 插件（v1.1.0 · 严格 BYOK）</strong></p>
+  <p><em>AI-powered comment moderator for Weibo, X (Twitter), Jike, and Threads — built to protect real discussions, not to censor different opinions.</em></p>
   <p>
     <a href="#简体中文">简体中文</a> ·
     <a href="#english">English</a> ·
@@ -19,7 +19,7 @@
 
 > **不是为了“审查”，而是为了维护讨论，拒绝阴阳怪气。**
 
-**喷子杀手（Troller Breaker）** 是一款运行在本地 Chrome 浏览器中的开源 Manifest V3 扩展程序，帮助内容创作者自动识别并处理来自 **微博（Weibo）**、**X（Twitter）** 和 **即刻（Jike）** 的低质情绪垃圾与恶意评论，同时完整保留理性反驳、不同观点与建设性讨论。
+**喷子杀手（Troller Breaker）** 是一款运行在本地 Chrome 浏览器中的开源 Manifest V3 扩展程序，帮助内容创作者自动识别并处理来自 **微博（Weibo）**、**X（Twitter）**、**即刻（Jike）** 和 **Threads** 的低质情绪垃圾与恶意评论，同时完整保留理性反驳、不同观点与建设性讨论。
 
 ### 核心能力
 
@@ -28,6 +28,7 @@
 | **微博 (`weibo.com`)** | 自动删除评论 / 仅标记 | 独立开关 · 清理模式 / 标记模式 |
 | **X (`x.com`)** | 原生隐藏回复 (Hide reply) / 仅标记 | 独立开关 · 清理模式 / 标记模式 |
 | **即刻 (`web.okjike.com`)** | 自动折叠 + 设为不再通知 / 仅标记 | 独立开关 · 清理模式 / 标记模式 |
+| **Threads (`threads.com`)** | 原生对所有人隐藏 (Hide for everyone) / 仅标记 | 独立开关 · 清理模式 / 标记模式 |
 
 - **专注过滤低质敌意，不误伤正常争论**：基于校准后的 Decision 模型，从 5 个维度独立打分——**吹毛求疵/挑刺、恶意反问/阴阳怪气、挑衅/引战、辱骂/人身攻击、讽刺/嘲笑挖苦**；可自由调节不友善概率阈值与最低敌意分。
 - **严格 BYOK（自带密钥），零开发者服务器**：
@@ -93,18 +94,18 @@ npm run dev
 
 ### 快速上手与 API Key 配置
 
-1. **选择平台与模式**：在引导页或「设置」中勾选要守护的平台（微博 / X / 即刻）。初次使用建议先选 **标记模式（仅标记，不执行删评或隐藏）** 观察几轮准确率，满意后再切到 **清理模式**。
+1. **选择平台与模式**：在引导页或「设置」中勾选要守护的平台（微博 / X / 即刻 / Threads）。初次使用建议先选 **标记模式（仅标记，不执行删评或隐藏）** 观察几轮准确率，满意后再切到 **清理模式**。
 2. **填入你自己的 AI 模型 API Key**：
    - 默认推荐 **Google Gemini Decision**（优先 `gemini-decision-2`，限额满自动降级至 `gemini-decision-1`）：前往 [Google AI Studio](https://aistudio.google.com/app/api-keys) 创建 API Key 粘贴即可；目前 Google 免费层级为 Decision 2 和 Decision 1 每个 Key 每日提供 1 万次调用额度，单 Key 可满足每日 2 万条评论检查。
    - 也支持 **OpenAI Decisions API**、**TypeSafe Jev** 或任意兼容自定义 Base URL（例如公司代理或本地网关）。
-3. **保持平台登录状态**：在同一个 Chrome 浏览器中正常登录 `weibo.com`、`x.com` 或 `web.okjike.com`，插件会自动复用浏览器会话拉取你收到的新评论。
+3. **保持平台登录状态**：在同一个 Chrome 浏览器中正常登录 `weibo.com`、`x.com`、`web.okjike.com` 或 `threads.com`，插件会自动复用浏览器会话拉取你收到的新评论。
 
 ---
 
 ### 隐私与安全声明
 
 - **无后端服务器**：开发者不运营任何中转或统计服务器，不收集任何个人身份信息、Cookie、API Key 或评论内容。
-- **最小权限与定向通信**：扩展仅向你启用的社交平台官方接口（`weibo.com`、`x.com`、`api.ruguoapp.com`）以及你自行指定的 AI 模型接口直连通信。
+- **最小权限与定向通信**：扩展仅向你启用的社交平台官方接口（`weibo.com`、`x.com`、`api.ruguoapp.com`、`threads.com` / `threads.net`）以及你自行指定的 AI 模型接口直连通信。
 - **开源可审计**：插件的所有 `manifest.json`、Service Worker、UI 与打包脚本均可在本仓库直接审查，源码中不含任何内置密钥或远程动态代码。
 
 ### 开发与测试
@@ -134,7 +135,7 @@ npm run build
 
 > **Built to protect real discussions—not to censor different opinions.**
 
-**Troller Breaker** is an open-source Manifest V3 Chrome extension for creators who want constructive comment sections on **Weibo**, **X (Twitter)**, and **Jike**. It detects nitpicking, passive-aggressive rhetoric, provocation, insults, and sarcasm using calibrated AI Decision models while keeping respectful disagreement and honest feedback intact.
+**Troller Breaker** is an open-source Manifest V3 Chrome extension for creators who want constructive comment sections on **Weibo**, **X (Twitter)**, **Jike**, and **Threads**. It detects nitpicking, passive-aggressive rhetoric, provocation, insults, and sarcasm using calibrated AI Decision models while keeping respectful disagreement and honest feedback intact.
 
 ### Key Features
 
@@ -143,6 +144,7 @@ npm run build
 | **Weibo (`weibo.com`)** | Auto-delete comment / Flag only | Per-platform toggle · Auto-Clean / Flag Only |
 | **X (`x.com`)** | Native Hide reply / Flag only | Per-platform toggle · Auto-Clean / Flag Only |
 | **Jike (`web.okjike.com`)** | Collapse & mute notifications / Flag only | Per-platform toggle · Auto-Clean / Flag Only |
+| **Threads (`threads.com`)** | Native Hide for everyone / Flag only | Per-platform toggle · Auto-Clean / Flag Only |
 
 - **Nuanced 5-Dimension Hostility Scoring**: Evaluates nitpicking, hostile rhetorical questions, provocation/baiting, insults/personal attacks, and sarcasm/mockery with user-tunable probability thresholds and minimum hostility scores.
 - **Strict BYOK (Bring Your Own Key) & Zero Developer Servers**:
@@ -201,7 +203,7 @@ Or launch the local web studio (`npm run dev`), open `http://localhost:3000`, sw
 ### Privacy & Security
 
 - **Zero backend servers**: No telemetry, no analytics, no remote code, and no proxy servers operated by the author.
-- **Direct browser-to-API requests**: Your browser talks directly to the social platforms you are signed into (`weibo.com`, `x.com`, `api.ruguoapp.com`) and your chosen AI provider endpoint.
+- **Direct browser-to-API requests**: Your browser talks directly to the social platforms you are signed into (`weibo.com`, `x.com`, `api.ruguoapp.com`, `threads.com` / `threads.net`) and your chosen AI provider endpoint.
 - **Zero bundled keys**: Every generated extension package ships with empty `apiKey` fields.
 
 ### Author & License

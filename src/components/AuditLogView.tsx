@@ -28,6 +28,7 @@ const PLATFORM_CLS: Record<PlatformId, string> = {
   weibo: 'text-[#D93829] font-semibold',
   x: 'text-slate-900 font-semibold',
   jike: 'text-amber-700 font-semibold',
+  threads: 'text-violet-700 font-semibold',
 };
 
 export function AuditLogView({ comments, onClearEvaluated }: AuditLogViewProps) {
@@ -92,6 +93,7 @@ export function AuditLogView({ comments, onClearEvaluated }: AuditLogViewProps) 
                 { id: 'weibo', label: '微博' },
                 { id: 'x', label: 'X' },
                 { id: 'jike', label: '即刻' },
+                { id: 'threads', label: 'Threads' },
               ] as const
             ).map((item) => (
               <button
@@ -183,10 +185,13 @@ export function AuditLogView({ comments, onClearEvaluated }: AuditLogViewProps) 
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
               {filtered.map((item) => {
-                const st = STATUS_TEXT[item.status] ?? {
-                  label: item.status,
-                  cls: 'text-slate-600',
-                };
+                const st =
+                  item.platform === 'threads' && item.status === 'hidden'
+                    ? { label: '已对所有人隐藏', cls: 'text-[#D93829] font-semibold' }
+                    : (STATUS_TEXT[item.status] ?? {
+                        label: item.status,
+                        cls: 'text-slate-600',
+                      });
                 return (
                   <tr key={item.id} className="hover:bg-slate-50/60">
                     <td className="py-3 pl-6 pr-4 font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">

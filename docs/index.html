@@ -6,12 +6,12 @@
   <title>喷子杀手 · Troller Breaker — 开源 AI 评论区守护 Chrome 插件</title>
   <meta
     name="description"
-    content="喷子杀手（Troller Breaker）是一款面向创作者的开源 Manifest V3 Chrome 插件，支持微博自动删评、X 原生隐藏回复、即刻折叠免打扰。严格本地 BYOK，零开发者服务器。"
+    content="喷子杀手（Troller Breaker）是一款面向创作者的开源 Manifest V3 Chrome 插件，支持微博自动删评、X 原生隐藏回复、即刻折叠免打扰、Threads 对所有人隐藏。严格本地 BYOK，零开发者服务器。"
   />
   <meta property="og:title" content="喷子杀手 · Troller Breaker" />
   <meta
     property="og:description"
-    content="Weibo auto-delete, X Hide reply, Jike collapse & mute — open-source BYOK Chrome extension protecting real discussions."
+    content="Weibo auto-delete, X Hide reply, Jike collapse & mute, Threads Hide for everyone — open-source BYOK Chrome extension protecting real discussions."
   />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/png" href="./icon.png" />
@@ -1034,7 +1034,7 @@
             <span class="meta-sep" aria-hidden="true">·</span>
             <span data-i18n="metaLicense">MIT 开源</span>
             <span class="meta-sep" aria-hidden="true">·</span>
-            <span>v1.0.0</span>
+            <span>v1.1.0</span>
           </div>
 
           <div class="lang-switch" role="group" aria-label="Language switcher">
@@ -1045,9 +1045,9 @@
 
         <div class="hero-grid">
           <div class="hero-copy">
-            <h1 data-i18n="heroTitle">不是为了审查，<br />而是为了维护讨论。</h1>
+            <h1 data-i18n="heroTitle">评论区，<br />留给好好说话的人。</h1>
             <p class="hero-lead" data-i18n="heroLead">
-              喷子杀手（Troller Breaker）是一款开源 Chrome 扩展，帮你自动删除/隐藏微博、X 与即刻评论区里的恶意挑刺、阴阳怪气和人身攻击，同时完整保留理性反驳与建设性观点。
+              喷子杀手（Troller Breaker）是一款开源 Chrome 扩展，帮你自动删除/隐藏微博、X、即刻与 Threads 评论区里的恶意挑刺、阴阳怪气和人身攻击，同时完整保留理性反驳与建设性观点。
             </p>
             <div class="hero-actions">
               <a href="https://chromewebstore.google.com/detail/%E5%96%B7%E5%AD%90%E6%9D%80%E6%89%8B-troller-breaker-%E5%BE%AE%E5%8D%9A-x/dcgcpiagkpfdjhgnapdakibgbfbedhlg" id="hero-install-link" class="btn-primary" target="_blank" rel="noopener noreferrer" data-i18n="heroPrimaryCta">安装 Chrome 插件</a>
@@ -1066,7 +1066,7 @@
               </div>
               <div>
                 <p class="stat-label" data-i18n="stat3Label">支持平台</p>
-                <p class="stat-value" data-i18n="stat3Value">微博 · X · 即刻</p>
+                <p class="stat-value" data-i18n="stat3Value">微博 · X · 即刻 · Threads</p>
               </div>
             </div>
           </div>
@@ -1080,8 +1080,8 @@
             <div class="demo-tabs" role="tablist" aria-label="Sample comments">
               <button type="button" class="demo-tab" role="tab" data-sample="0" aria-selected="true" data-i18n="sampleTab0">微博 · 讽刺挖苦</button>
               <button type="button" class="demo-tab" role="tab" data-sample="1" aria-selected="false" data-i18n="sampleTab1">X · 攻击性反问</button>
-              <button type="button" class="demo-tab" role="tab" data-sample="2" aria-selected="false" data-i18n="sampleTab2">即刻 · 引战扣帽</button>
-              <button type="button" class="demo-tab" role="tab" data-sample="3" aria-selected="false" data-i18n="sampleTab3">X · 理性不同观点</button>
+              <button type="button" class="demo-tab" role="tab" data-sample="2" aria-selected="false" data-i18n="sampleTab2">Threads · 嘲讽挑刺</button>
+              <button type="button" class="demo-tab" role="tab" data-sample="3" aria-selected="false" data-i18n="sampleTab3">即刻 · 理性不同观点</button>
             </div>
 
             <div class="demo-comment-box">
@@ -1169,6 +1169,14 @@
                   </td>
                   <td data-i18n="pJikeAct">折叠评论并设为不再通知</td>
                   <td data-i18n="pJikeMode">独立开关 · 清理 / 标记模式</td>
+                </tr>
+                <tr>
+                  <td>
+                    <span class="platform-name">Threads</span>
+                    <span class="platform-domain">threads.com</span>
+                  </td>
+                  <td data-i18n="pThreadsAct">调用原生 Hide for everyone 对所有人隐藏</td>
+                  <td data-i18n="pThreadsMode">独立开关 · 清理 / 标记模式</td>
                 </tr>
               </tbody>
             </table>
@@ -1303,7 +1311,7 @@
             <div class="step-item">
               <div class="step-idx">01</div>
               <h4 data-i18n="cStep1T">选择守护平台与模式</h4>
-              <p data-i18n="cStep1D">勾选微博、X 或即刻。建议先开启「标记模式」观察 1–2 轮判定结果，确认符合口味再切至「清理模式」。</p>
+              <p data-i18n="cStep1D">勾选微博、X、即刻或 Threads。建议先开启「标记模式」观察 1–2 轮判定结果，确认符合口味再切至「清理模式」。</p>
             </div>
             <div class="step-item">
               <div class="step-idx">02</div>
@@ -1385,9 +1393,9 @@
           </details>
 
           <details class="faq-item">
-            <summary data-i18n="faq4Q">为什么 X 和即刻不是直接删除评论？</summary>
+            <summary data-i18n="faq4Q">为什么 X、即刻和 Threads 不是直接删除评论？</summary>
             <p data-i18n="faq4A">
-              各平台权限机制不同：微博允许原博作者直接删评，X 仅提供原生「隐藏回复（Hide reply）」，即刻则提供折叠评论与不再通知。喷子杀手会为每个平台调用最贴合原生的治理接口。
+              各平台权限机制不同：微博允许原博作者直接删评，X 提供原生「隐藏回复（Hide reply）」，即刻提供折叠评论与不再通知，Threads 则提供原生「对所有人隐藏（Hide for everyone）」。喷子杀手会为每个平台调用最贴合原生的治理接口。
             </p>
           </details>
 
@@ -1407,7 +1415,7 @@
       <div>
         <strong data-i18n="footerBrand">喷子杀手 · Troller Breaker</strong>
         <span class="meta-sep" aria-hidden="true"> · </span>
-        <span>v1.0.0</span>
+        <span>v1.1.0</span>
         <span class="meta-sep" aria-hidden="true"> · </span>
         <span>MIT License</span>
         <span class="meta-sep" aria-hidden="true"> · </span>
@@ -1436,9 +1444,9 @@
           navCta: '获取插件',
           metaType: 'Chrome 扩展',
           metaLicense: 'MIT 开源',
-          heroTitle: '不是为了审查，\n而是为了维护讨论。',
+          heroTitle: '评论区，\n留给好好说话的人。',
           heroLead:
-            '喷子杀手（Troller Breaker）是一款开源 Chrome 扩展，帮你自动删除/隐藏微博、X 与即刻评论区里的恶意挑刺、阴阳怪气和人身攻击，同时完整保留理性反驳与建设性观点。',
+            '喷子杀手（Troller Breaker）是一款开源 Chrome 扩展，帮你自动删除/隐藏微博、X、即刻与 Threads 评论区里的恶意挑刺、阴阳怪气和人身攻击，同时完整保留理性反驳与建设性观点。',
           heroPrimaryCta: '安装 Chrome 插件',
           heroPrivacyLink: '阅读隐私政策',
           heroSourceLink: '查看源码',
@@ -1447,12 +1455,12 @@
           stat2Label: '数据架构',
           stat2Value: 'BYOK 直连 · 零中转服务器',
           stat3Label: '支持平台',
-          stat3Value: '微博 · X · 即刻',
+          stat3Value: '微博 · X · 即刻 · Threads',
           demoTitle: '实时判定示例（点击切换）',
           sampleTab0: '微博 · 讽刺挖苦',
           sampleTab1: 'X · 攻击性反问',
-          sampleTab2: '即刻 · 引战扣帽',
-          sampleTab3: 'X · 理性不同观点',
+          sampleTab2: 'Threads · 嘲讽挑刺',
+          sampleTab3: '即刻 · 理性不同观点',
           metricProb: '不友善概率',
           metricHostility: '敌意等级',
           metricAction: '执行动作',
@@ -1472,6 +1480,8 @@
           pJike: '即刻',
           pJikeAct: '折叠评论并设为不再通知',
           pJikeMode: '独立开关 · 清理 / 标记模式',
+          pThreadsAct: '调用原生 Hide for everyone 对所有人隐藏',
+          pThreadsMode: '独立开关 · 清理 / 标记模式',
           bento2Title: '五维度校准识别',
           bento2Desc: '不是粗暴关键词屏蔽，而是结合原帖上下文区分正常质疑与恶意情绪垃圾：',
           dim1T: '吹毛求疵 / 挑刺',
@@ -1517,7 +1527,7 @@
           cwsInstallCta: '前往 Chrome 应用商店安装',
           cwsKeyCta: '获取免费 Gemini API Key',
           cStep1T: '选择守护平台与模式',
-          cStep1D: '勾选微博、X 或即刻。建议先开启「标记模式」观察 1–2 轮判定结果，确认符合口味再切至「清理模式」。',
+          cStep1D: '勾选微博、X、即刻或 Threads。建议先开启「标记模式」观察 1–2 轮判定结果，确认符合口味再切至「清理模式」。',
           cStep2T: '配置 BYOK 决策模型',
           cStep2D: '粘贴 Gemini API Key 即可享受 Decision 2 → Decision 1 自动降级（免费每日 2 万次）；也支持 OpenAI、Jev 或自定义代理。',
           cStep3T: '保持浏览器登录状态',
@@ -1532,9 +1542,9 @@
           faq3Q: 'AI 调用需要花钱吗？',
           faq3A:
             '默认推荐 Google Gemini Decision。目前 Google 免费层级为 Decision 2 与 Decision 1 每个 Key 每日各提供 1 万次调用额度，插件会自动降级衔接，单 Key 免费即可覆盖每日 2 万条评论检查。',
-          faq4Q: '为什么 X 和即刻不是直接删除评论？',
+          faq4Q: '为什么 X、即刻和 Threads 不是直接删除评论？',
           faq4A:
-            '各平台权限机制不同：微博允许原博作者直接删评，X 仅提供原生「隐藏回复（Hide reply）」，即刻则提供折叠评论与不再通知。喷子杀手会为每个平台调用最贴合原生的治理接口。',
+            '各平台权限机制不同：微博允许原博作者直接删评，X 提供原生「隐藏回复（Hide reply）」，即刻提供折叠评论与不再通知，Threads 则提供原生「对所有人隐藏（Hide for everyone）」。喷子杀手会为每个平台调用最贴合原生的治理接口。',
           faq5Q: '可以在多台设备或多个浏览器中同时使用吗？',
           faq5A:
             '建议仅在一台设备的单个浏览器中安装并启用本插件。由于队列与已处理记录仅保存在当前浏览器本地、不跨设备同步，多设备或多浏览器同时运行可能导致队列操作冲突，以及对同一批评论重复调用 API 消耗额外额度。',
@@ -1554,7 +1564,7 @@
           metaLicense: 'MIT Open Source',
           heroTitle: 'Protect real discussions, not censor opinions.',
           heroLead:
-            'Troller Breaker is an open-source Chrome extension that automatically deletes or hides sarcasm, nitpicking, and hostile replies on Weibo, X (Twitter), and Jike—while keeping respectful disagreement intact.',
+            'Troller Breaker is an open-source Chrome extension that automatically deletes or hides sarcasm, nitpicking, and hostile replies on Weibo, X (Twitter), Jike, and Threads—while keeping respectful disagreement intact.',
           heroPrimaryCta: 'Install Extension',
           heroPrivacyLink: 'Privacy Policy',
           heroSourceLink: 'Source Code',
@@ -1563,12 +1573,12 @@
           stat2Label: 'Architecture',
           stat2Value: 'BYOK Direct API · Zero Proxy',
           stat3Label: 'Platforms',
-          stat3Value: 'Weibo · X · Jike',
+          stat3Value: 'Weibo · X · Jike · Threads',
           demoTitle: 'Live Scoring Preview (Click to switch)',
           sampleTab0: 'Weibo · Sarcasm',
           sampleTab1: 'X · Hostile Rhetoric',
-          sampleTab2: 'Jike · Provocation',
-          sampleTab3: 'X · Constructive Debate',
+          sampleTab2: 'Threads · Mockery',
+          sampleTab3: 'Jike · Constructive Debate',
           metricProb: 'Unfriendly',
           metricHostility: 'Hostility',
           metricAction: 'Platform Action',
@@ -1589,6 +1599,8 @@
           pJike: 'Jike',
           pJikeAct: 'Collapse comment & mute notifications',
           pJikeMode: 'Per-platform · Auto-Clean / Flag Only',
+          pThreadsAct: 'Native Hide for everyone moderation',
+          pThreadsMode: 'Per-platform · Auto-Clean / Flag Only',
           bento2Title: '5-Dimension Calibrated Scoring',
           bento2Desc:
             'Evaluates tone with parent-post context instead of crude keyword blocks:',
@@ -1637,11 +1649,11 @@
           cwsInstallCta: 'Add to Chrome',
           cwsKeyCta: 'Get Free Gemini API Key',
           cStep1T: 'Pick Platforms & Mode',
-          cStep1D: 'Enable Weibo, X, or Jike. Run 1–2 rounds in Flag Only mode first, then switch to Auto-Clean whenever ready.',
+          cStep1D: 'Enable Weibo, X, Jike, or Threads. Run 1–2 rounds in Flag Only mode first, then switch to Auto-Clean whenever ready.',
           cStep2T: 'Configure BYOK Model',
           cStep2D: 'Paste your Gemini key for Decision 2 → Decision 1 auto-fallback (20k free checks/day), or use OpenAI, Jev, or a custom Base URL.',
           cStep3T: 'Stay Signed In',
-          cStep3D: 'Keep your normal browser sessions logged into Weibo, X, or Jike so background checks run quietly on schedule.',
+          cStep3D: 'Keep your normal browser sessions logged into Weibo, X, Jike, or Threads so background checks run quietly on schedule.',
           faqTitle: 'Frequently Asked Questions',
           faq1Q: 'Will it remove respectful disagreements or honest critique?',
           faq1A:
@@ -1652,9 +1664,9 @@
           faq3Q: 'How much does the AI scoring cost?',
           faq3A:
             'With the default Google Gemini Decision provider, Google’s free tier gives 10,000 calls/day for Decision 2 and 10,000/day for Decision 1—20,000 free comment checks per day on one key with automatic fallback.',
-          faq4Q: 'Why does X hide replies and Jike collapse instead of deleting?',
+          faq4Q: 'Why do X, Jike, and Threads hide or collapse instead of deleting?',
           faq4A:
-            'Each platform exposes a different author moderation primitive: Weibo supports deleting comments, X provides native Hide reply, and Jike provides collapse & mute. Troller Breaker uses the native action on each platform.',
+            'Each platform exposes a different author moderation primitive: Weibo supports deleting comments, X provides native Hide reply, Jike provides collapse & mute, and Threads provides Hide for everyone. Troller Breaker uses the native action on each platform.',
           faq5Q: 'Can I use it across multiple devices or browsers at the same time?',
           faq5A:
             'We recommend running the extension in only one browser on a single device. Because queue state and processed-comment records are stored locally in each browser without cross-device sync, running multiple instances simultaneously can cause queue action conflicts and duplicate AI API calls.',
@@ -1723,38 +1735,38 @@
         },
         {
           zh: {
-            author: '[即刻] @匿名杠精即友',
-            domain: 'web.okjike.com',
-            text: '真服了，这种小学生都知道的常识还当干货发圈子？为了蹭精选脸都不要了吧。',
-            context: '原帖：独立开发三个月复盘：从 0 到前 100 位付费用户踩过的 4 个坑。',
-            verdict: '判定：不友善 · 折叠并免打扰',
-            category: '挑衅 / 引战',
-            prob: '86%',
-            pct: 86,
-            hostility: '2.1 / 3.0',
-            action: '折叠+免打扰',
-            tone: 'warn',
+            author: '[Threads] @cynical_threader',
+            domain: 'threads.com',
+            text: '这种水准也好意思发复盘？全篇废话连篇，纯纯蹭流量的吧，看着真尴尬。',
+            context: '原帖：独立开发三个月复盘：从 0 到前 500 位付费用户踩过的坑。',
+            verdict: '判定：不友善 · 触发对所有人隐藏',
+            category: '讽刺 / 嘲笑挖苦',
+            prob: '89%',
+            pct: 89,
+            hostility: '2.3 / 3.0',
+            action: '对所有人隐藏',
+            tone: 'danger',
           },
           en: {
-            author: '[Jike] @bait_commenter_c',
-            domain: 'web.okjike.com',
-            text: 'How much did they pay you to hype this basic stuff? Everyone can see right through it.',
-            context: 'Post: 3-month indie dev retrospective: 4 lessons from 0 to our first 100 paying users.',
-            verdict: 'Unfriendly · Collapsed & Muted',
-            category: 'Provocation',
-            prob: '86%',
-            pct: 86,
-            hostility: '2.1 / 3.0',
-            action: 'Collapse & Mute',
-            tone: 'warn',
+            author: '[Threads] @cynical_threader',
+            domain: 'threads.com',
+            text: 'Honestly hilarious that you call this a "case study" when it reads like pure engagement bait.',
+            context: 'Post: Notes from shipping our solo SaaS product to the first 500 paying users.',
+            verdict: 'Unfriendly · Hidden for Everyone',
+            category: 'Sarcasm & Mockery',
+            prob: '89%',
+            pct: 89,
+            hostility: '2.3 / 3.0',
+            action: 'Hide for everyone',
+            tone: 'danger',
           },
         },
         {
           zh: {
-            author: '[X] @thoughtful_dev_d',
-            domain: 'x.com',
+            author: '[即刻] @理性读者D',
+            domain: 'web.okjike.com',
             text: '不太认同第 3 点结论——样本里移动端占比偏高，可能拉偏了基准测试，建议补一组对照组数据。',
-            context: '原帖：刚发布了一份 React 单页应用首屏加载优化清单。',
+            context: '原帖：独立开发三个月复盘：从 0 到前 100 位付费用户踩过的 4 个坑。',
             verdict: '判定：友善讨论 · 自动保留',
             category: '建设性不同观点',
             prob: '6%',
@@ -1764,10 +1776,10 @@
             tone: 'ok',
           },
           en: {
-            author: '[X] @thoughtful_dev_d',
-            domain: 'x.com',
+            author: '[Jike] @thoughtful_dev_d',
+            domain: 'web.okjike.com',
             text: 'I disagree with point #3 — mobile sample bias may skew the benchmark. Adding a control group would make it stronger.',
-            context: 'Post: Just published our 2026 frontend performance checklist for React SPAs.',
+            context: 'Post: 3-month indie dev retrospective: 4 lessons from 0 to our first 100 paying users.',
             verdict: 'Constructive Debate · Preserved',
             category: 'Respectful Disagreement',
             prob: '6%',

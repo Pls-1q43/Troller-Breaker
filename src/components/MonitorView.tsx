@@ -69,6 +69,7 @@ const PLATFORM_TEXT_CLASS: Record<PlatformId, string> = {
   weibo: 'text-[#D93829] font-semibold',
   x: 'text-slate-900 font-semibold',
   jike: 'text-amber-700 font-semibold',
+  threads: 'text-violet-700 font-semibold',
 };
 
 const QUICK_PRESETS: {
@@ -98,6 +99,13 @@ const QUICK_PRESETS: {
     authorName: '匿名杠精即友',
     text: '真服了，这种小学生常识还当干货发圈子？为了蹭精选脸都不要了吧。',
     postExcerpt: '独立开发三个月复盘：从 0 到前 100 位付费用户踩过的 4 个坑。',
+  },
+  {
+    label: 'Threads 嘲讽示例',
+    platform: 'threads',
+    authorName: 'cynical_threader',
+    text: 'Honestly hilarious that you call this a "case study" when it reads like an AI-generated motivational poster.',
+    postExcerpt: 'Notes from shipping our solo SaaS product to the first 500 paying users.',
   },
   {
     label: '友善交流示例',
@@ -162,7 +170,11 @@ export function MonitorView({
     (c) => c.status !== 'pending' && c.status !== 'scanning',
   ).length;
   const deletedCount = comments.filter((c) => c.status === 'deleted').length;
-  const hiddenCount = comments.filter((c) => c.status === 'hidden').length;
+  const xHiddenCount = comments.filter((c) => c.status === 'hidden' && c.platform === 'x').length;
+  const threadsHiddenCount = comments.filter(
+    (c) => c.status === 'hidden' && c.platform === 'threads',
+  ).length;
+  const hiddenCount = xHiddenCount + threadsHiddenCount;
   const collapsedCount = comments.filter((c) => c.status === 'collapsed').length;
   const flaggedCount = comments.filter((c) => c.status === 'dry_run_flagged').length;
 
@@ -330,7 +342,7 @@ export function MonitorView({
             {deletedCount + hiddenCount + collapsedCount}
           </p>
           <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            微博删除 {deletedCount} · X 隐藏 {hiddenCount} · 即刻折叠 {collapsedCount}
+            微博删 {deletedCount} · X 隐藏 {xHiddenCount} · 即刻折叠 {collapsedCount} · Threads 隐藏 {threadsHiddenCount}
           </p>
         </div>
         <div className="p-5">
@@ -352,7 +364,7 @@ export function MonitorView({
               单条评论测试
             </h2>
             <p className="mt-0.5 text-sm text-slate-500">
-              输入一条评论试试效果，查看模型打分以及对应平台的处理动作（微博删评 · X 隐藏回复 · 即刻折叠+不再通知）。
+              输入一条评论试试效果，查看模型打分以及对应平台的处理动作（微博删评 · X 隐藏回复 · 即刻折叠+不再通知 · Threads 对所有人隐藏）。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -390,6 +402,7 @@ export function MonitorView({
                 <option value="weibo">微博（删除）</option>
                 <option value="x">X（Hide reply）</option>
                 <option value="jike">即刻（折叠 + 不再通知）</option>
+                <option value="threads">Threads（对所有人隐藏）</option>
               </select>
             </div>
             <div>
@@ -473,6 +486,7 @@ export function MonitorView({
                   { id: 'weibo', label: '微博' },
                   { id: 'x', label: 'X' },
                   { id: 'jike', label: '即刻' },
+                  { id: 'threads', label: 'Threads' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -583,7 +597,7 @@ export function MonitorView({
               取消全选
             </button>
             <span className="text-xs text-slate-500 tabular-nums">
-              已选 {validSelectedIds.length} 条（微博删评 · X 隐藏 · 即刻折叠免打扰）
+              已选 {validSelectedIds.length} 条（微博删评 · X 隐藏 · 即刻折叠免打扰 · Threads 对所有人隐藏）
             </span>
           </div>
 
@@ -617,7 +631,10 @@ export function MonitorView({
           <ul className="divide-y divide-slate-200" data-testid="comment-stream">
             {pagedComments.map((item) => {
               const platMeta = PLATFORM_META[item.platform];
-              const statusMeta = STATUS_DISPLAY[item.status];
+              const statusMeta =
+                item.platform === 'threads' && item.status === 'hidden'
+                  ? { label: '已对所有人隐藏', textClass: 'text-[#D93829] font-semibold' }
+                  : STATUS_DISPLAY[item.status];
               const isExpanded = expandedId === item.id;
               const isCleaned = isCleanedStatus(item.status);
               const isSelected = selectedSet.has(item.id);
@@ -788,13 +805,15 @@ export function MonitorView({
                           aria-label={`${
                             item.platform === 'x'
                               ? '隐藏回复'
-                              : item.platform === 'jike'
-                                ? '折叠并设为不再通知'
-                                : '删除'
+                              : item.platform === 'threads'
+                                ? '对所有人隐藏'
+                                : item.platform === 'jike'
+                                  ? '折叠并设为不再通知'
+                                  : '删除'
                           } ${platMeta.label} @${item.authorName} 的评论`}
                           className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#D93829] bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
                         >
-                          {item.platform === 'x' ? (
+                          {item.platform === 'x' || item.platform === 'threads' ? (
                             <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
                           ) : item.platform === 'jike' ? (
                             <BellOff className="w-3.5 h-3.5" aria-hidden="true" />
@@ -803,9 +822,11 @@ export function MonitorView({
                           )}
                           {item.platform === 'x'
                             ? '隐藏回复 (Hide)'
-                            : item.platform === 'jike'
-                              ? '折叠 + 不再通知'
-                              : '删除'}
+                            : item.platform === 'threads'
+                              ? '对所有人隐藏'
+                              : item.platform === 'jike'
+                                ? '折叠 + 不再通知'
+                                : '删除'}
                         </button>
                       )}
 

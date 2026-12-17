@@ -67,10 +67,10 @@ export function ExtensionStudioView({
           />
           <div className="space-y-2">
             <h2 className="text-lg font-semibold text-slate-900">
-              下载喷子杀手（Troller Breaker）Chrome 插件（v1.0 · 本地自填密钥）
+              下载喷子杀手（Troller Breaker）Chrome 插件（v1.1 · 本地自填密钥）
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              支持 <strong>微博（自动删评）</strong>、<strong>X（隐藏回复）</strong> 和 <strong>即刻（折叠 + 不再通知）</strong>，可自由切换清理模式或标记模式；内置 Gemini / OpenAI / Jev 模型并支持中转站、中英文界面、潜在喷子列表。安装包不含任何内置密钥。
+              支持 <strong>微博（自动删评）</strong>、<strong>X（隐藏回复）</strong>、<strong>即刻（折叠 + 不再通知）</strong> 和 <strong>Threads（对所有人隐藏）</strong>，可自由切换清理模式或标记模式；内置 Gemini / OpenAI / Jev 模型并支持中转站、中英文界面、潜在喷子列表。安装包不含任何内置密钥。
             </p>
             <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 font-mono tabular-nums">
               <span className="font-sans text-emerald-700 font-medium">零内置密钥 · 本地保存</span>
@@ -153,7 +153,7 @@ export function ExtensionStudioView({
         <div className="xl:col-span-5 flex flex-col gap-6">
           <section className="bg-white border border-slate-200 rounded-xl p-6">
             <h3 className="text-base font-semibold text-slate-900">
-              4 步上手安装（v1.0）
+              4 步上手安装（v1.1）
             </h3>
             <ol className="mt-4 space-y-3 text-sm text-slate-600">
               <li className="flex gap-3">
@@ -177,7 +177,7 @@ export function ExtensionStudioView({
                   03.
                 </span>
                 <span>
-                  在 Chrome 登录需要监测的平台（<span className="font-mono text-xs text-slate-900">weibo.com</span> / <span className="font-mono text-xs text-slate-900">x.com</span> / <span className="font-mono text-xs text-slate-900">web.okjike.com</span>），刷新一次页面即可生效。
+                  在 Chrome 登录需要监测的平台（<span className="font-mono text-xs text-slate-900">weibo.com</span> / <span className="font-mono text-xs text-slate-900">x.com</span> / <span className="font-mono text-xs text-slate-900">web.okjike.com</span> / <span className="font-mono text-xs text-slate-900">threads.com</span>），刷新一次页面即可生效。
                 </span>
               </li>
               <li className="flex gap-3">
@@ -221,7 +221,7 @@ export function ExtensionStudioView({
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5 text-[11px] text-center">
+              <div className="grid grid-cols-2 gap-1.5 text-[11px] text-center">
                 {PLATFORM_ORDER.map((id) => {
                   const cfg = policy.platforms[id];
                   const modeLabel = !cfg.enabled
@@ -294,7 +294,9 @@ export function ExtensionStudioView({
                           {log.status === 'deleted'
                             ? '已删除'
                             : log.status === 'hidden'
-                              ? '已隐藏'
+                              ? log.platform === 'threads'
+                                ? '已对所有人隐藏'
+                                : '已隐藏'
                               : log.status === 'collapsed'
                                 ? '已折叠'
                                 : log.status === 'dry_run_flagged'

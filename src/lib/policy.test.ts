@@ -22,6 +22,7 @@ import {
   normalizeDecisionProviderSettings,
   normalizeExtensionLanguage,
   parseJikeNotificationsPayload,
+  parseThreadsActivityPayload,
   parseWeiboCommentPayload,
   parseXMentionsPayload,
   resolveGeminiDecisionModelChain,
@@ -80,6 +81,35 @@ test('evaluateDecisionPolicy uses Collapse & Mute (collapsed) on Jike instead of
   assert.equal(result.actionStatus, 'collapsed');
 });
 
+test('evaluateDecisionPolicy uses Hide for everyone (hidden) on Threads in auto mode and flags in spare mode', () => {
+  const autoRes = evaluateDecisionPolicy(
+    { authorName: 'snarky_threads_user', authorUid: 'th_901', platform: 'threads' },
+    { isUnfriendlyProb: 0.91, category: 'sarcasm_mockery', hostilityScore: 2.2 },
+    DEFAULT_POLICY_CONFIG,
+  );
+  assert.equal(autoRes.shouldDelete, false);
+  assert.equal(autoRes.shouldHide, true);
+  assert.equal(autoRes.shouldCollapseAndMute, false);
+  assert.equal(autoRes.enforcementAction, 'hide_for_everyone');
+  assert.equal(autoRes.actionStatus, 'hidden');
+
+  const spareRes = evaluateDecisionPolicy(
+    { authorName: 'snarky_threads_user', authorUid: 'th_901', platform: 'threads' },
+    { isUnfriendlyProb: 0.91, category: 'sarcasm_mockery', hostilityScore: 2.2 },
+    {
+      ...DEFAULT_POLICY_CONFIG,
+      platforms: {
+        ...DEFAULT_POLICY_CONFIG.platforms,
+        threads: { enabled: true, mode: 'spare' },
+      },
+    },
+  );
+  assert.equal(spareRes.shouldDelete, false);
+  assert.equal(spareRes.shouldHide, false);
+  assert.equal(spareRes.enforcementAction, 'none');
+  assert.equal(spareRes.actionStatus, 'dry_run_flagged');
+});
+
 test('evaluateDecisionPolicy supports independent per-platform modes with shared thresholds', () => {
   const mixedPolicy = {
     ...DEFAULT_POLICY_CONFIG,
@@ -87,6 +117,7 @@ test('evaluateDecisionPolicy supports independent per-platform modes with shared
       weibo: { enabled: true, mode: 'auto' as const },
       x: { enabled: true, mode: 'spare' as const },
       jike: { enabled: true, mode: 'spare' as const },
+      threads: { enabled: true, mode: 'auto' as const },
     },
   };
 
@@ -105,6 +136,11 @@ test('evaluateDecisionPolicy supports independent per-platform modes with shared
     { isUnfriendlyProb: 0.89, category: 'provocation', hostilityScore: 2.0 },
     mixedPolicy,
   );
+  const threadsRes = evaluateDecisionPolicy(
+    { authorName: 'troll_d', authorUid: '4', platform: 'threads' },
+    { isUnfriendlyProb: 0.89, category: 'provocation', hostilityScore: 2.0 },
+    mixedPolicy,
+  );
 
   assert.equal(weiboRes.actionStatus, 'deleted');
   assert.equal(xRes.actionStatus, 'dry_run_flagged');
@@ -112,6 +148,9 @@ test('evaluateDecisionPolicy supports independent per-platform modes with shared
   assert.equal(jikeRes.actionStatus, 'dry_run_flagged');
   assert.equal(jikeRes.shouldDelete, false);
   assert.equal(jikeRes.shouldCollapseAndMute, false);
+  assert.equal(threadsRes.actionStatus, 'hidden');
+  assert.equal(threadsRes.shouldHide, true);
+  assert.equal(threadsRes.enforcementAction, 'hide_for_everyone');
 });
 
 test('autoWhitelistSelf automatically whitelists owner account per platform and skips enforcement', () => {
@@ -122,6 +161,7 @@ test('autoWhitelistSelf automatically whitelists owner account per platform and 
       weibo: { uid: '888001', name: '我的微博号' },
       x: { uid: '888002', name: 'my_x_handle' },
       jike: { uid: 'jk_me', name: '我的即刻' },
+      threads: { uid: '888004', name: 'my_threads_handle' },
     },
   };
 
@@ -135,6 +175,10 @@ test('autoWhitelistSelf automatically whitelists owner account per platform and 
   );
   assert.equal(
     isSelfAccountComment({ authorName: '我的即刻', authorUid: '', platform: 'jike' }, selfPolicy),
+    true,
+  );
+  assert.equal(
+    isSelfAccountComment({ authorName: '@my_threads_handle', authorUid: '', platform: 'threads' }, selfPolicy),
     true,
   );
   assert.equal(
@@ -317,6 +361,83 @@ test('parseJikeNotificationsPayload extracts only COMMENT/REPLY notifications', 
   assert.equal(parsed[0].postUrl, 'https://web.okjike.com/originalPost/post_9988');
 });
 
+test('parseThreadsActivityPayload extracts received replies, skips likes/self/seen/old, and builds threads.com URLs', () => {
+  const now = Date.parse('2026-12-14T12:00:00Z');
+  const parsed = parseThreadsActivityPayload(
+    {
+      new_stories: [
+        {
+          notif_name: 'text_post_app_like',
+          args: {
+            media_id: 'th_like_1',
+            profile_id: '201',
+            profile_name: 'liker',
+            timestamp: Math.floor((now - 60_000) / 1000),
+          },
+        },
+        {
+          notif_name: 'text_post_app_reply',
+          args: {
+            media_id: 'th_self_1',
+            profile_id: '999',
+            profile_name: 'owner_me',
+            reply_text: 'Self follow-up on Threads',
+            timestamp: Math.floor((now - 60_000) / 1000),
+          },
+        },
+        {
+          notif_name: 'text_post_app_reply',
+          args: {
+            media_id: 'th_seen_1',
+            profile_id: '202',
+            profile_name: 'seen_user',
+            reply_text: 'Already scanned reply',
+            timestamp: Math.floor((now - 60_000) / 1000),
+          },
+        },
+        {
+          notif_name: 'text_post_app_reply',
+          args: {
+            media_id: 'th_old_1',
+            profile_id: '203',
+            profile_name: 'old_user',
+            reply_text: 'Three days old reply',
+            timestamp: Math.floor((now - 72 * 3600 * 1000) / 1000),
+          },
+        },
+        {
+          notif_name: 'text_post_app_reply',
+          args: {
+            media_id: 'th_reply_42',
+            media_code: 'C9ReplyCode',
+            containing_thread_id: 'th_root_10',
+            parent_code: 'C9RootCode',
+            parent_username: 'owner_me',
+            parent_text: 'My Threads launch post',
+            profile_id: '305',
+            profile_name: 'snarky_replyer',
+            reply_text: '就这水准也好意思发出来？',
+            timestamp: Math.floor((now - 300_000) / 1000),
+          },
+        },
+      ],
+    },
+    new Set(['th_seen_1']),
+    now,
+    24,
+    '999',
+  );
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].id, 'th_reply_42');
+  assert.equal(parsed[0].platform, 'threads');
+  assert.equal(parsed[0].authorName, 'snarky_replyer');
+  assert.equal(parsed[0].authorUid, '305');
+  assert.equal(parsed[0].targetId, 'th_root_10');
+  assert.equal(parsed[0].postExcerpt, 'My Threads launch post');
+  assert.equal(parsed[0].postUrl, 'https://www.threads.com/@owner_me/post/C9RootCode');
+  assert.equal(parsed[0].commentUrl, 'https://www.threads.com/@snarky_replyer/post/C9ReplyCode');
+});
+
 test('buildAuditCsv includes platform column and escapes commas and quotes cleanly', () => {
   const csv = buildAuditCsv([
     {
@@ -388,6 +509,7 @@ test('buildPotentialTrollList collects authors with strictly > 3 malicious comme
       weibo: { uid: 'owner_uid', name: '博主本人' },
       x: { uid: '', name: '' },
       jike: { uid: '', name: '' },
+      threads: { uid: '', name: '' },
     },
   };
 

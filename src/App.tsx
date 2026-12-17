@@ -42,7 +42,7 @@ import type {
 type NavSection = 'monitor' | 'trolls' | 'policy' | 'logs' | 'extension';
 
 const STORAGE_POLICY_KEY = 'comment_guard_policy_v3';
-const STORAGE_COMMENTS_KEY = 'comment_guard_comments_v4';
+const STORAGE_COMMENTS_KEY = 'comment_guard_comments_v5';
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof Activity }[] = [
   { id: 'monitor', label: '评论队列', icon: Activity },
@@ -88,6 +88,7 @@ function loadInitialPolicy(): GuardPolicyConfig {
       weibo: { ...DEFAULT_POLICY_CONFIG.platforms.weibo },
       x: { ...DEFAULT_POLICY_CONFIG.platforms.x },
       jike: { ...DEFAULT_POLICY_CONFIG.platforms.jike },
+      threads: { ...DEFAULT_POLICY_CONFIG.platforms.threads },
     },
     decisionProvider: normalizeDecisionProviderSettings(DEFAULT_POLICY_CONFIG.decisionProvider),
   };
@@ -199,6 +200,7 @@ export default function App() {
         weibo: { ...DEFAULT_POLICY_CONFIG.platforms.weibo },
         x: { ...DEFAULT_POLICY_CONFIG.platforms.x },
         jike: { ...DEFAULT_POLICY_CONFIG.platforms.jike },
+        threads: { ...DEFAULT_POLICY_CONFIG.platforms.threads },
       },
       decisionProvider: normalizeDecisionProviderSettings(DEFAULT_POLICY_CONFIG.decisionProvider),
     });
@@ -312,6 +314,7 @@ export default function App() {
       weibo: '微博网页版',
       x: 'X Replies',
       jike: '即刻网页版',
+      threads: 'Threads Replies',
     };
     const newComment: WeiboCommentItem = {
       id: `${input.platform}_${Date.now().toString().slice(-8)}`,
@@ -339,6 +342,7 @@ export default function App() {
    * - Weibo => deleted
    * - X => hidden (Hide reply)
    * - Jike => collapsed (折叠 + 不再通知)
+   * - Threads => hidden (Hide for everyone / 对所有人隐藏)
    */
   function handleEnforceComments(commentIds: string[]) {
     if (commentIds.length === 0) return;
@@ -349,7 +353,7 @@ export default function App() {
           ? {
               ...c,
               status:
-                c.platform === 'x'
+                c.platform === 'x' || c.platform === 'threads'
                   ? 'hidden'
                   : c.platform === 'jike'
                     ? 'collapsed'
@@ -488,7 +492,7 @@ export default function App() {
             <p className="font-medium text-slate-700 truncate">
               决策引擎：{DECISION_PROVIDER_META[policy.decisionProvider.activeProvider].label}
             </p>
-            <p>支持平台：微博 · X · 即刻</p>
+            <p>支持平台：微博 · X · 即刻 · Threads</p>
           </div>
         </div>
       </aside>

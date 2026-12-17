@@ -45,7 +45,7 @@ export interface CwsLaunchKit {
 
 export type CwsAssetLocale = 'en' | 'zh';
 
-export const CWS_KIT_VERSION = '1.0.0';
+export const CWS_KIT_VERSION = '1.1.0';
 export const CWS_SUBMISSION_KIT_ZIP_FILENAME = `troller-breaker-v${CWS_KIT_VERSION}-cws-submission-kit.zip`;
 export const CWS_EXTENSION_ARCHIVE_NAME = `troller-breaker-chrome-ext-v${CWS_KIT_VERSION}.zip`;
 
@@ -59,18 +59,19 @@ export const CWS_LAUNCH_KIT: CwsLaunchKit = {
   },
   listing: {
     zh: {
-      name: '喷子杀手 (Troller Breaker) - 微博 / X / 即刻评论清理助手',
+      name: '喷子杀手 (Troller Breaker) - 微博 / X / 即刻 / Threads 评论助手',
       summary:
-        '自动检测微博、X（隐藏回复）和即刻（折叠+不再通知）收到的不友善评论，支持清理模式与标记模式、多 AI 模型及自定义接口地址、本人自动白名单和潜在喷子列表。',
+        '自动检测微博、X、即刻和 Threads 的不友善评论，支持删评、隐藏回复、折叠免打扰与对所有人隐藏，支持清理与标记双模式。',
       description: `不是为了“审查”，而是为了维护讨论，拒绝阴阳怪气。
 
-「喷子杀手（Troller Breaker）」是一款面向内容创作者的评论区守护插件，帮助你自动识别并处理来自 微博、X（Twitter）和 即刻 的不友善评论，把评论区还给认真交流的人。
+「喷子杀手（Troller Breaker）」是一款面向内容创作者的评论区守护插件，帮助你自动识别并处理来自 微博、X（Twitter）、即刻 和 Threads 的不友善评论，把评论区还给认真交流的人。
 
 核心特性：
-1. 三平台原生适配，独立控制策略
+1. 四平台原生适配，独立控制策略
 - 微博（weibo.com）：自动删评或仅标记
 - X（x.com）：调用原生隐藏回复（Hide reply）或仅标记
 - 即刻（web.okjike.com）：自动折叠并设为不再通知，或仅标记
+- Threads（threads.com）：调用原生对所有人隐藏（Hide for everyone）或仅标记
 - 支持为每个平台单独开启/关闭，并自由切换「标记模式（仅标记不执行）」与「清理模式（自动处理）」
 
 2. 专注识别低质情绪垃圾，保留理性反驳
@@ -92,18 +93,19 @@ export const CWS_LAUNCH_KIT: CwsLaunchKit = {
 X：https://x.com/JeffreyCalm`,
     },
     en: {
-      name: 'Troller Breaker - Weibo, X & Jike Reply Moderator',
+      name: 'Troller Breaker - Weibo, X, Jike & Threads Reply Guard',
       summary:
-        'Auto-detect unfriendly replies on Weibo (delete), X (hide), and Jike (collapse). BYOK Gemini/OpenAI/Jev, Flag or Auto-Clean.',
+        'Filter hostile replies on Weibo, X, Jike & Threads (delete, hide for everyone, collapse). BYOK AI, Flag & Auto modes.',
       description: `Built to protect real discussions—not to censor different opinions.
 
-Troller Breaker helps creators keep their comment sections constructive across Weibo, X (Twitter), and Jike by filtering sarcasm, passive-aggressive jabs, trolling, and personal attacks while preserving respectful disagreement.
+Troller Breaker helps creators keep their comment sections constructive across Weibo, X (Twitter), Jike, and Threads by filtering sarcasm, passive-aggressive jabs, trolling, and personal attacks while preserving respectful disagreement.
 
 Key Features:
 1. Native Multi-Platform Moderation
 - Weibo (weibo.com): Auto-delete unfriendly comments or flag for review
 - X (x.com): Hide reply natively or flag for review
 - Jike (web.okjike.com): Collapse & mute notifications or flag for review
+- Threads (threads.com): Hide for everyone natively or flag for review
 - Independent per-platform switches and Flag Only / Auto-Clean modes
 
 2. Nuanced Detection That Keeps Healthy Debate
@@ -130,18 +132,18 @@ X: https://x.com/JeffreyCalm`,
     supportUrl: 'https://x.com/JeffreyCalm',
   },
   singlePurpose:
-    'Troller Breaker monitors incoming comments and replies received by the user on Weibo, X, and Jike, scores them for hostility using the user’s own AI Decision API key, and flags or moderates unfriendly replies (Weibo delete, X hide reply, Jike collapse & mute) according to user-configured thresholds.',
+    'Troller Breaker monitors incoming comments and replies received by the user on Weibo, X, Jike, and Threads, scores them for hostility using the user’s own AI Decision API key, and flags or moderates unfriendly replies (Weibo delete, X hide reply, Jike collapse & mute, Threads hide for everyone) according to user-configured thresholds.',
   remoteCodeDeclaration:
-    'No, I am not using remote code. All JavaScript, HTML, and CSS are bundled statically inside the extension package. External network requests are strictly JSON data API calls to Weibo/X/Jike and the user-configured AI Decision API endpoint.',
-  reviewerNotes: `How to test Troller Breaker v1.0.0 without a paid account or live social media moderation side effects:
+    'No, I am not using remote code. All JavaScript, HTML, and CSS are bundled statically inside the extension package. External network requests are strictly JSON data API calls to Weibo/X/Jike/Threads and the user-configured AI Decision API endpoint.',
+  reviewerNotes: `How to test Troller Breaker v1.1.0 without a paid account or live social media moderation side effects:
 1. Install the extension. The onboarding wizard opens automatically (options.html#onboarding).
 2. In Step 2, select "Flag Only" mode for platforms so no real comments are deleted or hidden during review.
 3. In Step 3 (or Settings), enter any free Google AI Studio Gemini API key (or OpenAI / Jev key), or click "Skip for now" to inspect the UI without an API key.
-4. Open the "Single Test" tab inside the extension console (options.html#verify) to test AI hostility scoring on any sample comment text without needing to log into Weibo, X, or Jike.
-5. No developer account or backend login is required—the extension operates 100% locally in Chrome (strict BYOK).`,
+4. Open the "Single Test" tab inside the extension console (options.html#verify) to test AI hostility scoring on any sample comment text without needing to log into Weibo, X, Jike, or Threads.
+5. No developer account or backend login is required—the extension operates locally in Chrome (strict BYOK).`,
   dataUsageChecklist: [
     '勾选「Website content（网站内容）」：仅在用户开启监测后读取收到的评论文本，并将其直接发送到用户自行配置的 AI 模型接口进行打分。',
-    '勾选「Authentication information（身份验证信息）」：仅在本地读取当前浏览器的平台会话状态（不上传给开发者，仅用于向原平台发起删评/隐藏回复/折叠请求）。',
+    '勾选「Authentication information（身份验证信息）」：仅在本地读取当前浏览器的平台会话状态（不上传给开发者，仅用于向原平台发起删评/隐藏回复/折叠/对所有人隐藏请求）。',
     '不收集个人身份信息、健康信息、财务信息、位置信息、浏览历史或键盘记录。',
     '勾选三项 Limited Use 声明（不出售数据、不用于与核心功能无关的目的、不用于信用评估或借贷）。',
   ],
@@ -162,25 +164,25 @@ X: https://x.com/JeffreyCalm`,
       permission: 'notifications',
       scope: 'Core permission',
       justification:
-        'Optionally displays a desktop notification when an unfriendly comment is automatically moderated (deleted on Weibo, hidden on X, or collapsed on Jike), if the user enables notification alerts in Settings.',
+        'Optionally displays a desktop notification when an unfriendly comment is automatically moderated (deleted on Weibo, hidden on X, collapsed on Jike, or hidden for everyone on Threads), if the user enables notification alerts in Settings.',
     },
     {
       permission: 'cookies',
       scope: 'Core permission',
       justification:
-        'Reads login/CSRF session cookies strictly on weibo.com, x.com/twitter.com, and web.okjike.com in order to detect whether the user is signed in, automatically whitelist the user’s own account, and authenticate official platform comment-fetch and moderation API calls on the user’s behalf. Cookies are never transmitted to any third-party or developer server.',
+        'Reads login/CSRF session cookies strictly on weibo.com, x.com/twitter.com, web.okjike.com, and threads.com/threads.net in order to detect whether the user is signed in, automatically whitelist the user’s own account, and authenticate official platform comment-fetch and moderation API calls on the user’s behalf. Cookies are never transmitted to any third-party or developer server.',
     },
     {
       permission: 'declarativeNetRequest',
       scope: 'Core permission',
       justification:
-        'Scoped strictly via initiatorDomains to the extension’s own service worker ID (never intercepting regular user web tabs). Sets standard Referer/Origin headers on extension-initiated authenticated API requests to weibo.com, x.com, and api.ruguoapp.com so the platforms accept comment fetch and moderation actions.',
+        'Scoped strictly via initiatorDomains to the extension’s own service worker ID (never intercepting regular user web tabs). Sets standard Referer/Origin headers on extension-initiated authenticated API requests to weibo.com, x.com, api.ruguoapp.com, and threads.com/threads.net so the platforms accept comment fetch and moderation actions.',
     },
     {
       permission: 'host_permissions',
       scope: 'Platform & built-in AI endpoints',
       justification:
-        'Platform hosts (weibo.com, www.weibo.com, x.com, twitter.com, web.okjike.com, api.ruguoapp.com) are required to fetch received replies and execute user-approved moderation actions. AI provider hosts (generativelanguage.googleapis.com, api.openai.com, api.typesafe.ai) allow direct BYOK classification requests without any developer proxy server.',
+        'Platform hosts (weibo.com, www.weibo.com, x.com, twitter.com, web.okjike.com, api.ruguoapp.com, www.threads.com, www.threads.net) are required to fetch received replies and execute user-approved moderation actions. AI provider hosts (generativelanguage.googleapis.com, api.openai.com, api.typesafe.ai) allow direct BYOK classification requests without any developer proxy server.',
     },
     {
       permission: 'optional_host_permissions',
@@ -192,7 +194,7 @@ X: https://x.com/JeffreyCalm`,
   privacyPolicyMarkdown: `# 喷子杀手（Troller Breaker）隐私政策 / Privacy Policy
 
 **生效日期 / Effective Date:** 2026-12-16  
-**版本 / Version:** v1.0.0  
+**版本 / Version:** v1.1.0  
 **开发者 / Developer:** @评论尸  
 **个人博客 / Website:** https://1q43.blog  
 **联系 X / Contact:** https://x.com/JeffreyCalm
@@ -214,7 +216,7 @@ X: https://x.com/JeffreyCalm`,
 
 ### 3. 第三方接口通信说明（BYOK 本地直连）
 当你启用监测或手动点击检测时，扩展仅会直接向以下两类目标发起网络请求：
-1. **社交平台官方接口**（\`weibo.com\`、\`x.com\`、\`web.okjike.com\` / \`api.ruguoapp.com\`）：使用你浏览器当前的登录会话读取你收到的新评论，并在你授权的策略下执行删评、隐藏回复或折叠操作。会话凭证绝不会被发送至任何其他域名。
+1. **社交平台官方接口**（\`weibo.com\`、\`x.com\`、\`web.okjike.com\` / \`api.ruguoapp.com\`、\`threads.com\` / \`threads.net\`）：使用你浏览器当前的登录会话读取你收到的新评论，并在你授权的策略下执行删评、隐藏回复、折叠或对所有人隐藏操作。会话凭证绝不会被发送至任何其他域名。
 2. **你自行选择的 AI 判定服务商**（如 Google Gemini API、OpenAI API、TypeSafe AI 或你自定义的 Base URL）：仅发送待判定的评论正文及原帖摘要用于获取不友善打分，遵循你所选服务商各自的隐私条款。
 
 ### 4. 联系方式
@@ -237,7 +239,7 @@ You can clear this data at any time inside the extension or by uninstalling the 
 
 ### 3. Direct External Requests (BYOK)
 When you run checks or enable Auto-Check, the extension communicates directly from your browser with:
-1. **Supported social platforms** (\`weibo.com\`, \`x.com\`, \`web.okjike.com\` / \`api.ruguoapp.com\`) using your existing browser session solely to fetch incoming replies and perform moderation actions you configure. Session cookies are never sent to any third party.
+1. **Supported social platforms** (\`weibo.com\`, \`x.com\`, \`web.okjike.com\` / \`api.ruguoapp.com\`, \`threads.com\` / \`threads.net\`) using your existing browser session solely to fetch incoming replies and perform moderation actions you configure. Session cookies are never sent to any third party.
 2. **Your selected AI Decision API provider** (Google Gemini, OpenAI, TypeSafe AI, or your custom Base URL), transmitting only comment text and optional post context directly to evaluate hostility scores under that provider’s privacy policy.
 
 ### 4. Contact
@@ -305,7 +307,7 @@ jobs:
       step: '01',
       title: '本地下载全套 CWS 提交材料包',
       detail:
-        '点击右侧「一键打包下载全部 CWS 首次提交材料 (.zip)」，内含 v1.0.0 插件包、中英文文案、隐私政策、权限说明、图标，以及英文版 + 中文版宣传图与 1280×800 截图。',
+        '点击右侧「一键打包下载全部 CWS 首次提交材料 (.zip)」，内含 v1.1.0 插件包、中英文文案、隐私政策、权限说明、图标，以及英文版 + 中文版宣传图与 1280×800 截图。',
     },
     {
       step: '02',
@@ -315,15 +317,15 @@ jobs:
     },
     {
       step: '03',
-      title: 'Chrome Web Store 首次提交（Public 公开）',
+      title: 'Chrome Web Store 提交审核（Public 公开）',
       detail:
-        '进入 Chrome Web Store Developer Dashboard 上传压缩包里的 troller-breaker-chrome-ext-v1.0.0.zip，填入文案、权限说明、审核测试指引并上传 assets/en/（英文）或 assets/zh/（中文）图片，选择 Public 提交审核。',
+        '进入 Chrome Web Store Developer Dashboard 上传压缩包里的 troller-breaker-chrome-ext-v1.1.0.zip，填入文案、权限说明、审核测试指引并上传 assets/en/（英文）或 assets/zh/（中文）图片，选择 Public 提交审核。',
     },
     {
       step: '04',
       title: '审核通过后启用 GitHub Actions 自动发版',
       detail:
-        '在 GitHub 仓库 Settings → Secrets 中填入 CWS_EXTENSION_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN，以后推送 git tag v1.0.1 即可自动发布商店与 GitHub Release。',
+        '在 GitHub 仓库 Settings → Secrets 中填入 CWS_EXTENSION_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN，以后推送 git tag v1.1.0 即可自动发布商店与 GitHub Release。',
     },
   ],
 };
@@ -384,8 +386,8 @@ ${listing.en.description}
 - **Chinese Assets（中文版）**：
   - \`assets/zh/promo-small-440x280.png\` — 小型宣传图（440×280 PNG）
   - \`assets/zh/promo-marquee-1400x560.png\` — 大横幅图（1400×560 PNG）
-  - \`assets/zh/screenshot-1-queue-1280x800.png\` — 插件截图 1：三平台评论队列与 AI 判定（1280×800 PNG）
-  - \`assets/zh/screenshot-2-settings-1280x800.png\` — 插件截图 2：三平台独立策略与 BYOK 多模型设置（1280×800 PNG）
+  - \`assets/zh/screenshot-1-queue-1280x800.png\` — 插件截图 1：四平台评论队列与 AI 判定（1280×800 PNG）
+  - \`assets/zh/screenshot-2-settings-1280x800.png\` — 插件截图 2：四平台独立策略与 BYOK 多模型设置（1280×800 PNG）
 `;
 }
 
@@ -530,7 +532,7 @@ export async function renderCwsPromoTileBlob(
 
       ctx.fillStyle = '#94A3B8';
       ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillText('CHROME EXTENSION · v1.0', padX + logoSize + 18, topY + 55);
+      ctx.fillText('CHROME EXTENSION · v1.1', padX + logoSize + 18, topY + 55);
 
       ctx.fillStyle = '#F1F5F9';
       ctx.font = '600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -538,7 +540,7 @@ export async function renderCwsPromoTileBlob(
 
       ctx.fillStyle = '#CBD5E1';
       ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      ctx.fillText('Weibo Delete · X Hide Reply · Jike Collapse', padX, 184);
+      ctx.fillText('Weibo · X · Jike · Threads (Hide for everyone)', padX, 184);
       ctx.fillText('BYOK Gemini Decision · OpenAI · Jev (Local)', padX, 208);
 
       ctx.fillStyle = '#64748B';
@@ -551,7 +553,7 @@ export async function renderCwsPromoTileBlob(
 
       ctx.fillStyle = '#94A3B8';
       ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      ctx.fillText('TROLLER BREAKER · v1.0', padX + logoSize + 18, topY + 56);
+      ctx.fillText('TROLLER BREAKER · v1.1', padX + logoSize + 18, topY + 56);
 
       ctx.fillStyle = '#F1F5F9';
       ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
@@ -559,7 +561,7 @@ export async function renderCwsPromoTileBlob(
 
       ctx.fillStyle = '#CBD5E1';
       ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
-      ctx.fillText('微博删评 · X 隐藏回复 · 即刻折叠免打扰', padX, 184);
+      ctx.fillText('微博删评 · X 隐藏 · 即刻折叠 · Threads 隐藏', padX, 184);
       ctx.fillText('支持 Gemini / OpenAI / Jev · 本地直连零中转', padX, 208);
 
       ctx.fillStyle = '#64748B';
@@ -575,7 +577,7 @@ export async function renderCwsPromoTileBlob(
     const textX = padX + logoSize + 48;
     ctx.fillStyle = '#D93829';
     ctx.font = '700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    ctx.fillText('TROLLER BREAKER v1.0 · CHROME EXTENSION', textX, 185);
+    ctx.fillText('TROLLER BREAKER v1.1 · CHROME EXTENSION', textX, 185);
 
     if (isEn) {
       ctx.fillStyle = '#FFFFFF';
@@ -588,7 +590,7 @@ export async function renderCwsPromoTileBlob(
 
       ctx.fillStyle = '#94A3B8';
       ctx.font = '400 19px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      ctx.fillText('Weibo Auto-Delete · X Hide Reply · Jike Collapse & Mute · Strict BYOK Local Privacy', textX, 366);
+      ctx.fillText('Weibo Delete · X Hide Reply · Jike Collapse · Threads Hide for Everyone · BYOK', textX, 366);
 
       ctx.fillStyle = '#64748B';
       ctx.font = '500 16px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -604,7 +606,7 @@ export async function renderCwsPromoTileBlob(
 
       ctx.fillStyle = '#94A3B8';
       ctx.font = '400 20px -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
-      ctx.fillText('微博自动删评 · X 原生隐藏回复 · 即刻折叠免打扰 · BYOK 本地直连', textX, 366);
+      ctx.fillText('微博删评 · X 隐藏回复 · 即刻折叠免打扰 · Threads 对所有人隐藏 · BYOK', textX, 366);
 
       ctx.fillStyle = '#64748B';
       ctx.font = '500 16px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -659,7 +661,7 @@ export async function renderCwsScreenshotBlob(
   ctx.fillText(isEn ? 'Troller Breaker' : '喷子杀手', 76, 47);
   ctx.fillStyle = '#64748B';
   ctx.font = `500 12px ${mono}`;
-  ctx.fillText(isEn ? 'Reply Guard · v1.0' : 'Troller Breaker · v1.0', 76, 66);
+  ctx.fillText(isEn ? 'Reply Guard · v1.1' : 'Troller Breaker · v1.1', 76, 66);
 
   const navItems = isEn
     ? [
@@ -704,7 +706,7 @@ export async function renderCwsScreenshotBlob(
   ctx.fillText(isEn ? 'Local-only · Zero servers' : '本地运行 · 零中转服务器', 28, height - 96);
   ctx.fillStyle = '#047857';
   ctx.font = `500 11px ${sans}`;
-  ctx.fillText(isEn ? '● Weibo / X / Jike ready' : '● 微博 / X / 即刻 会话已就绪', 28, height - 72);
+  ctx.fillText(isEn ? '● Weibo/X/Jike/Threads' : '● 微博/X/即刻/Threads 就绪', 28, height - 72);
   ctx.fillStyle = '#64748B';
   ctx.font = `500 11px ${mono}`;
   ctx.fillText('Gemini Decision · BYOK', 28, height - 48);
@@ -718,10 +720,10 @@ export async function renderCwsScreenshotBlob(
     variant === 'queue_1280x800'
       ? isEn
         ? 'Unified Reply Queue · Filter Toxicity, Keep Real Debate'
-        : '三平台统一评论队列 · 精准区分恶意攻击与理性反驳'
+        : '四平台统一评论队列 · 精准区分恶意攻击与理性反驳'
       : isEn
         ? 'Per-Platform Moderation Modes & BYOK AI Decision Engine'
-        : '三平台独立策略 · 多 AI 模型 BYOK 本地直连设置',
+        : '四平台独立策略 · 多 AI 模型 BYOK 本地直连设置',
     mainX,
     56,
   );
@@ -729,7 +731,7 @@ export async function renderCwsScreenshotBlob(
   ctx.font = `400 14px ${sans}`;
   ctx.fillText(
     variant === 'queue_1280x800'
-      ? 'Weibo Delete · X Hide Reply · Jike Collapse & Mute — Calibrated 5-Dimension Hostility Scoring'
+      ? 'Weibo Delete · X Hide Reply · Jike Collapse · Threads Hide for Everyone — 5-Dimension Scoring'
       : 'Independent Auto-Clean / Flag Only controls · Gemini Decision (2 → 1) / OpenAI / Jev / Custom Base URL',
     mainX,
     82,
@@ -740,12 +742,12 @@ export async function renderCwsScreenshotBlob(
     const kpis = isEn
       ? [
           { label: 'Scanned Comments', value: '128', sub: 'Last 24h · Auto-whitelists your accounts', color: '#0F172A' },
-          { label: 'Handled Unfriendly', value: '14', sub: 'Deleted 7 · Hidden 4 · Collapsed 3', color: '#D93829' },
+          { label: 'Handled Unfriendly', value: '16', sub: 'Deleted 6 · Hidden 7 · Collapsed 3', color: '#D93829' },
           { label: 'Flagged for Review', value: '5', sub: 'Marked for manual check in Flag Only mode', color: '#B45309' },
         ]
       : [
           { label: '已检测评论 / Scanned', value: '128', sub: '最近 24 小时 · 自动跳过本人账号', color: '#0F172A' },
-          { label: '已处理不友善 / Handled', value: '14', sub: '微博删评 7 · X 隐藏 4 · 即刻折叠 3', color: '#D93829' },
+          { label: '已处理不友善 / Handled', value: '16', sub: '微博删 6 · X/Threads 隐藏 7 · 即刻折叠 3', color: '#D93829' },
           { label: '标记待复核 / Flagged', value: '5', sub: '标记模式下仅高亮提醒，不自动执行', color: '#B45309' },
         ];
     const cardW = (mainW - 32) / 3;
@@ -804,12 +806,12 @@ export async function renderCwsScreenshotBlob(
             tone: '#D93829',
           },
           {
-            platform: 'Jike',
-            author: '@bait_commenter_c',
-            text: 'How much did they pay you to hype this up? Everyone can see right through it.',
-            verdict: 'Collapsed & Muted · Provocation',
-            metrics: 'Unfriendly 86%  |  Hostility 2.1 / 3.0  |  gemini-decision-2',
-            tone: '#B45309',
+            platform: 'Threads',
+            author: '@cynical_threader',
+            text: 'Honestly hilarious that you call this a case study — reads like pure engagement bait.',
+            verdict: 'Hidden for everyone · Sarcasm',
+            metrics: 'Unfriendly 88%  |  Hostility 2.2 / 3.0  |  gemini-decision-2',
+            tone: '#D93829',
           },
           {
             platform: 'X',
@@ -838,15 +840,15 @@ export async function renderCwsScreenshotBlob(
             tone: '#D93829',
           },
           {
-            platform: '即刻',
-            author: '@示例用户C',
-            text: '博主是不是收钱了啊，怎么天天在这硬吹？懂的都懂。',
-            verdict: '已折叠+免打扰 · 阴阳怪气',
-            metrics: '不友善概率 86%  |  敌意分 2.1 / 3.0',
-            tone: '#B45309',
+            platform: 'Threads',
+            author: '@cynical_threader',
+            text: '这种水准也好意思发复盘？全篇废话连篇，纯纯蹭流量的吧。',
+            verdict: '已对所有人隐藏 · 讽刺挖苦',
+            metrics: '不友善概率 88%  |  敌意分 2.2 / 3.0',
+            tone: '#D93829',
           },
           {
-            platform: '微博',
+            platform: '即刻',
             author: '@理性读者D',
             text: '我不太同意第三点的推导，实际数据里样本偏差可能更大，建议补充对照组看看。',
             verdict: '已保留 · 理性反驳/建设性讨论',
@@ -898,9 +900,9 @@ export async function renderCwsScreenshotBlob(
     ctx.fillText(
       isEn
         ? '1. Independent Per-Platform Moderation Modes (Auto-Clean / Flag Only)'
-        : '1. 三平台独立开关与执行模式（清理模式 / 标记模式）',
+        : '1. 四平台独立开关与执行模式（清理模式 / 标记模式）',
       mainX + 24,
-      148,
+      146,
     );
 
     const platforms = isEn
@@ -923,53 +925,63 @@ export async function renderCwsScreenshotBlob(
             mode: 'Flag Only (Manual Review)',
             badgeColor: '#B45309',
           },
+          {
+            title: 'Threads · threads.com',
+            action: 'Native Hide for everyone',
+            mode: 'Auto-Clean (Hide for everyone)',
+            badgeColor: '#6D28D9',
+          },
         ]
       : [
           {
             title: '微博 · weibo.com',
             action: '自动删除不友善评论',
-            mode: '清理模式 (Auto-Clean)',
+            mode: '清理模式 (删评)',
             badgeColor: '#D93829',
           },
           {
             title: 'X · x.com',
             action: '调用原生隐藏回复 (Hide reply)',
-            mode: '清理模式 (Auto-Clean)',
+            mode: '清理模式 (隐藏回复)',
             badgeColor: '#0F172A',
           },
           {
             title: '即刻 · web.okjike.com',
             action: '自动折叠评论并设为不再通知',
-            mode: '标记模式 (Flag Only)',
+            mode: '标记模式 (仅标记)',
             badgeColor: '#B45309',
           },
+          {
+            title: 'Threads · threads.com',
+            action: '调用原生对所有人隐藏 (Hide for everyone)',
+            mode: '清理模式 (对所有人隐藏)',
+            badgeColor: '#6D28D9',
+          },
         ];
-    const pW = (mainW - 80) / 3;
+    const pW = (mainW - 64) / 2;
+    const pH = 82;
     platforms.forEach((p, i) => {
-      const x = mainX + 24 + i * (pW + 16);
-      drawRoundedRect(ctx, x, 170, pW, 166, 12);
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const x = mainX + 24 + col * (pW + 16);
+      const y = 166 + row * (pH + 12);
+      drawRoundedRect(ctx, x, y, pW, pH, 10);
       ctx.fillStyle = '#F8FAFC';
       ctx.fill();
       ctx.strokeStyle = '#CBD5E1';
       ctx.stroke();
 
       ctx.fillStyle = '#0F172A';
-      ctx.font = `700 16px ${sans}`;
-      ctx.fillText(p.title, x + 20, 206);
+      ctx.font = `700 14px ${sans}`;
+      ctx.fillText(p.title, x + 16, y + 28);
 
       ctx.fillStyle = '#475569';
-      ctx.font = `400 13px ${sans}`;
-      ctx.fillText(p.action, x + 20, 238);
-
-      drawRoundedRect(ctx, x + 20, 266, pW - 40, 42, 8);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fill();
-      ctx.strokeStyle = '#CBD5E1';
-      ctx.stroke();
+      ctx.font = `400 12px ${sans}`;
+      ctx.fillText(p.action, x + 16, y + 50);
 
       ctx.fillStyle = p.badgeColor;
-      ctx.font = `600 13px ${sans}`;
-      ctx.fillText(p.mode, x + 34, 292);
+      ctx.font = `600 12px ${sans}`;
+      ctx.fillText(p.mode, x + 16, y + 70);
     });
 
     // Bottom card: BYOK Multi-Provider settings

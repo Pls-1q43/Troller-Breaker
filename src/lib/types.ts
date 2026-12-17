@@ -1,4 +1,4 @@
-export type PlatformId = 'weibo' | 'x' | 'jike';
+export type PlatformId = 'weibo' | 'x' | 'jike' | 'threads';
 
 export type PlatformMode = 'auto' | 'spare';
 
@@ -52,7 +52,12 @@ export type ActionStatus =
   | 'restored'
   | 'error';
 
-export type EnforcementAction = 'delete' | 'hide_reply' | 'collapse_and_mute' | 'none';
+export type EnforcementAction =
+  | 'delete'
+  | 'hide_reply'
+  | 'collapse_and_mute'
+  | 'hide_for_everyone'
+  | 'none';
 
 export interface DecisionBreakdown {
   isUnfriendlyProb: number; // noul P(unfriendly) in [0.01, 0.99]
@@ -78,11 +83,11 @@ export interface WeiboCommentItem {
   authorVerified?: boolean;
   text: string;
   postExcerpt: string;
-  postUrl?: string; // Direct permalink to the original post (Weibo / X / Jike)
-  commentUrl?: string; // Direct permalink to the specific comment/reply when supported (e.g. X)
+  postUrl?: string; // Direct permalink to the original post (Weibo / X / Jike / Threads)
+  commentUrl?: string; // Direct permalink to the specific comment/reply when supported (e.g. X / Threads)
   targetType?: string; // e.g. Jike ORIGINAL_POST / REPOST
   notificationId?: string; // e.g. Jike notification ID for mute / stop notifications
-  targetId?: string; // e.g. Jike parent post ID
+  targetId?: string; // e.g. Jike parent post ID or Threads containing thread ID
   createdAt: string;
   sourceLabel: string;
   status: ActionStatus;
@@ -150,7 +155,7 @@ export interface ExtensionFileEntry {
   content: string;
 }
 
-export const PLATFORM_ORDER: PlatformId[] = ['weibo', 'x', 'jike'];
+export const PLATFORM_ORDER: PlatformId[] = ['weibo', 'x', 'jike', 'threads'];
 
 export const PLATFORM_META: Record<
   PlatformId,
@@ -198,6 +203,17 @@ export const PLATFORM_META: Record<
     rowActionLabel: '折叠 + 不再通知',
     modeAutoLabel: '清理模式（折叠+免打扰）',
     description: '平台不支持删评，自动折叠并设为不再通知',
+  },
+  threads: {
+    id: 'threads',
+    label: 'Threads',
+    shortLabel: 'Threads',
+    domain: 'threads.com',
+    autoActionLabel: '清理模式',
+    doneStatusLabel: '已对所有人隐藏',
+    rowActionLabel: '对所有人隐藏',
+    modeAutoLabel: '清理模式（对所有人隐藏）',
+    description: '收到不友善回复时自动执行对所有人隐藏 (Hide for everyone)',
   },
 };
 

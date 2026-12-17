@@ -5,7 +5,7 @@ import { buildExtensionFiles } from './extensionBuilder';
 import { CWS_LAUNCH_KIT } from './cwsLaunchKit';
 import { generateShieldIconPng } from './pngIcon';
 
-test('buildExtensionFiles produces a v1.0.0 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
+test('buildExtensionFiles produces a v1.1.0 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
   const files = buildExtensionFiles({
     unfriendlyThreshold: 0.78,
     minHostilityScore: 1.5,
@@ -33,12 +33,13 @@ test('buildExtensionFiles produces a v1.0.0 multi-provider i18n BYOK MV3 extensi
       weibo: { enabled: true, mode: 'auto' },
       x: { enabled: true, mode: 'spare' },
       jike: { enabled: false, mode: 'auto' },
+      threads: { enabled: true, mode: 'auto' },
     },
     whitelistUsers: ['测试白名单'],
   });
 
   const paths = files.map((f) => f.path);
-  assert.equal(files.length, 13, 'Expected 13 source files in v1.0.0 extension');
+  assert.equal(files.length, 13, 'Expected 13 source files in v1.1.0 extension');
   for (const required of [
     'manifest.json',
     '_locales/zh_CN/messages.json',
@@ -78,7 +79,7 @@ test('buildExtensionFiles produces a v1.0.0 multi-provider i18n BYOK MV3 extensi
   const manifestEntry = files.find((f) => f.path === 'manifest.json')!;
   const manifest = JSON.parse(manifestEntry.content);
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.0.0');
+  assert.equal(manifest.version, '1.1.0');
   assert.equal(manifest.default_locale, 'zh_CN');
   assert.equal(manifest.background.type, undefined, 'Classic SW required for importScripts("i18n.js")');
   assert.equal(manifest.options_ui.open_in_tab, true);
@@ -103,6 +104,8 @@ test('buildExtensionFiles produces a v1.0.0 multi-provider i18n BYOK MV3 extensi
     'https://twitter.com/*',
     'https://web.okjike.com/*',
     'https://api.ruguoapp.com/*',
+    'https://www.threads.com/*',
+    'https://www.threads.net/*',
     'https://generativelanguage.googleapis.com/*',
     'https://api.openai.com/*',
     'https://api.typesafe.ai/*',
@@ -196,6 +199,11 @@ test('buildExtensionFiles produces a v1.0.0 multi-provider i18n BYOK MV3 extensi
   assert.ok(bg.content.includes('collapseAndMuteJikeComment'));
   assert.ok(bg.content.includes('collapse_and_mute'));
   assert.equal(bg.content.includes('comments/remove'), false);
+  // Threads received replies + Hide for everyone
+  assert.ok(bg.content.includes('fetchThreadsReceivedReplies'));
+  assert.ok(bg.content.includes('hideThreadsReplyForEveryone'));
+  assert.ok(bg.content.includes('hide_for_everyone'));
+  assert.ok(bg.content.includes('https://www.threads.com/api/v1/text_feed/'));
   // Auto-whitelist owner account & Potential Troll List
   assert.ok(bg.content.includes('parseWeiboSupCookie'));
   assert.ok(bg.content.includes('https://api.ruguoapp.com/1.0/users/profile'));
@@ -253,6 +261,8 @@ test('buildExtensionFiles produces a v1.0.0 multi-provider i18n BYOK MV3 extensi
     'modeX',
     'enableJike',
     'modeJike',
+    'enableThreads',
+    'modeThreads',
     'autoWhitelistSelfToggle',
     'selfAccountsHint',
     'selectAllCheckbox',
@@ -289,6 +299,8 @@ test('buildExtensionFiles produces a v1.0.0 multi-provider i18n BYOK MV3 extensi
     'obModeX',
     'obEnableJike',
     'obModeJike',
+    'obEnableThreads',
+    'obModeThreads',
     'obProviderSelect',
     'obAiStudioLink',
     'obSkipBtn',
@@ -800,6 +812,7 @@ test('background.js onInstalled opens onboarding and toggles master switch based
         weibo: { enabled: true, mode: 'auto' },
         x: { enabled: false, mode: 'spare' },
         jike: { enabled: true, mode: 'spare' },
+        threads: { enabled: true, mode: 'spare' },
       },
     },
   });
@@ -984,7 +997,7 @@ test('Weibo deletion uses destroyComment (no 404), handles code 100000, already-
   assert.ok(seenRequests.some((r) => r.contentType.includes('application/x-www-form-urlencoded')));
 
   // Verify DNR rules are strictly scoped to the extension's own initiatorDomains (never intercept user web tabs)
-  assert.equal(dnrRulesAdded.length, 3);
+  assert.equal(dnrRulesAdded.length, 5);
   for (const rule of dnrRulesAdded) {
     assert.deepEqual(
       Array.from(rule.condition.initiatorDomains || []),
@@ -994,6 +1007,10 @@ test('Weibo deletion uses destroyComment (no 404), handles code 100000, already-
   }
   const jikeRule = dnrRulesAdded.find((r) => r.id === 1003)!;
   assert.equal(jikeRule.condition.urlFilter, '||api.ruguoapp.com/');
+  const threadsComRule = dnrRulesAdded.find((r) => r.id === 1004)!;
+  assert.equal(threadsComRule.condition.urlFilter, '||threads.com/api/');
+  const threadsNetRule = dnrRulesAdded.find((r) => r.id === 1005)!;
+  assert.equal(threadsNetRule.condition.urlFilter, '||threads.net/api/');
 
   // Case 2: Comment already auto-deleted by Weibo (error_code 20201 / 评论不存在) -> idempotent success
   mode = 'already_gone';
@@ -1075,6 +1092,7 @@ test('Jike 401 refreshes expired token via stored localStorage refreshToken and 
         weibo: { enabled: false, mode: 'spare' },
         x: { enabled: false, mode: 'spare' },
         jike: { enabled: true, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
       },
     },
   });
@@ -1225,6 +1243,141 @@ test('background.js prioritizes gemini-decision-2, auto-falls back to gemini-dec
   assert.equal(v3.ok, true);
   assert.deepEqual(calledModels, ['gemini-decision-2']);
   assert.equal((v3.decision as { model: string }).model, 'gemini-decision-2');
+});
+
+test('Threads session detection, reply polling, and Hide for everyone enforcement work end-to-end', async () => {
+  const files = buildExtensionFiles();
+  const hideRequests: Array<{ url: string; body: string; csrf: string }> = [];
+  let hideMode: 'ok' | 'already_hidden' | 'error' = 'ok';
+
+  const { sendMessage, store, getMetrics } = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      if (query.domain === 'threads.com' || query.domain === 'threads.net') {
+        if (query.name === 'sessionid') return [{ name: 'sessionid', value: 'threads_sess_abc', domain: '.threads.com' }];
+        if (query.name === 'csrftoken') return [{ name: 'csrftoken', value: 'threads_csrf_xyz', domain: '.threads.com' }];
+        if (query.name === 'ds_user_id') return [{ name: 'ds_user_id', value: '7770001', domain: '.threads.com' }];
+      }
+      return [];
+    },
+    fetchHandler: async (url, init) => {
+      if (url.includes('/api/v1/text_feed/text_app_inbox/')) {
+        const nowSec = Math.floor(Date.now() / 1000) - 120;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            new_stories: [
+              {
+                notif_name: 'text_post_app_like',
+                args: { media_id: 'th_like_ignore', profile_id: '555', timestamp: nowSec },
+              },
+              {
+                notif_name: 'text_post_app_reply',
+                args: {
+                  media_id: 'th_reply_901',
+                  media_code: 'C9TestReply',
+                  containing_thread_id: 'th_root_501',
+                  parent_code: 'C9RootPost',
+                  parent_username: 'owner_threads',
+                  parent_text: '发布 v1.1.0 更新日志',
+                  profile_id: '666001',
+                  profile_name: 'sarcastic_troll',
+                  reply_text: '就这也敢发出来？笑死人了',
+                  timestamp: nowSec,
+                },
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes('/hide/') || url.includes('/hide_reply/')) {
+        hideRequests.push({
+          url,
+          body: String(init?.body || ''),
+          csrf: init?.headers?.['x-csrftoken'] || '',
+        });
+        if (hideMode === 'ok') {
+          return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+        }
+        if (hideMode === 'already_hidden') {
+          return { ok: false, status: 400, json: async () => ({ status: 'fail', message: 'Reply already hidden' }) };
+        }
+        return { ok: false, status: 403, json: async () => ({ status: 'fail', message: 'Not authorized to hide' }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      debugMode: true,
+      platforms: {
+        weibo: { enabled: false, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: true, mode: 'auto' },
+      },
+    },
+  });
+
+  const stateRes = await sendMessage({ type: 'GET_STATE' });
+  assert.equal(stateRes.ok, true);
+  assert.equal((stateRes.platformAuth as Record<string, boolean>).threads, true);
+
+  const pullRes = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: false });
+  assert.equal(pullRes.ok, true);
+  assert.equal(pullRes.pulledCount, 1);
+  assert.equal(pullRes.newCount, 1);
+  assert.equal((pullRes.platformErrors as Record<string, string | null>).threads, null);
+  assert.equal(getMetrics().tabSendMessageCalls, 0);
+
+  const queue = store.queue as Array<{ id: string; platform: string; targetId?: string; status: string }>;
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].id, 'th_reply_901');
+  assert.equal(queue[0].platform, 'threads');
+  assert.equal(queue[0].targetId, 'th_root_501');
+
+  // Case 1: Hide for everyone succeeds
+  hideMode = 'ok';
+  const r1 = await sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: [{ id: 'th_reply_901', platform: 'threads' }],
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.hiddenCount, 1);
+  assert.equal(hideRequests.length, 1);
+  assert.equal(hideRequests[0].csrf, 'threads_csrf_xyz');
+  assert.ok(hideRequests[0].body.includes('hide_for_everyone=true'));
+  assert.ok(hideRequests[0].body.includes('containing_thread_id=th_root_501'));
+
+  // Case 2: Already hidden -> idempotent success
+  store.queue = [
+    { id: 'th_reply_902', platform: 'threads', authorName: 'troll_2', text: 'snark 2', status: 'dry_run_flagged' },
+    { id: 'th_reply_903', platform: 'threads', authorName: 'troll_3', text: 'snark 3', status: 'dry_run_flagged' },
+  ];
+  hideMode = 'already_hidden';
+  const r2 = await sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: [{ id: 'th_reply_902', platform: 'threads' }],
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.hiddenCount, 1);
+
+  // Case 3: Unauthorized error surfaces clear failure & logs threads.hide_failed
+  hideMode = 'error';
+  const r3 = await sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: [{ id: 'th_reply_903', platform: 'threads' }],
+  });
+  assert.equal(r3.ok, false);
+  const errs = r3.errors as string[];
+  assert.ok(errs[0].includes('Hide for everyone'));
+
+  const debugRes = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  const entries = (debugRes.report as { entries: Array<{ event: string }> }).entries;
+  assert.ok(entries.some((e) => e.event === 'threads.hide_ok'));
+  assert.ok(entries.some((e) => e.event === 'threads.hide_failed'));
 });
 
 test('generateShieldIconPng emits valid PNG signatures for 16, 48, and 128px icons', () => {

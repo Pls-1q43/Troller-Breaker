@@ -25,6 +25,7 @@ const PLATFORM_CLS: Record<PlatformId, string> = {
   weibo: 'text-[#D93829] font-semibold',
   x: 'text-slate-900 font-semibold',
   jike: 'text-amber-700 font-semibold',
+  threads: 'text-violet-700 font-semibold',
 };
 
 const SAMPLE_STATUS_LABEL = {
@@ -43,6 +44,9 @@ function buildProfileUrl(entry: PotentialTrollEntry): string | null {
   }
   if (entry.platform === 'jike' && entry.authorUid) {
     return `https://web.okjike.com/u/${encodeURIComponent(entry.authorUid)}`;
+  }
+  if (entry.platform === 'threads' && entry.authorName) {
+    return `https://www.threads.com/@${encodeURIComponent(entry.authorName.replace(/^@/, ''))}`;
   }
   return null;
 }
@@ -155,6 +159,7 @@ export function PotentialTrollsView({
                   { id: 'weibo', label: '微博' },
                   { id: 'x', label: 'X' },
                   { id: 'jike', label: '即刻' },
+                  { id: 'threads', label: 'Threads' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -280,7 +285,9 @@ export function PotentialTrollsView({
                         <p className="text-slate-700 truncate">{sample.text}</p>
                         <div className="flex items-center gap-2 text-slate-500 font-mono tabular-nums shrink-0">
                           <span className="font-sans text-[#D93829] font-medium">
-                            {SAMPLE_STATUS_LABEL[sample.status]}
+                            {entry.platform === 'threads' && sample.status === 'hidden'
+                              ? '已对所有人隐藏'
+                              : SAMPLE_STATUS_LABEL[sample.status]}
                           </span>
                           {sample.unfriendlyProb !== null && (
                             <span>{(sample.unfriendlyProb * 100).toFixed(0)}%</span>
