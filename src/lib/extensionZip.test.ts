@@ -137,13 +137,23 @@ test('CWS v1.0.0 launch kit documents, character limits, and bundled 128px icon 
   const indexHtml = fs.readFileSync('docs/index.html', 'utf8');
   assert.ok(indexHtml.includes('不是为了审查，'));
   assert.ok(indexHtml.includes('而是为了维护讨论'));
+  assert.ok(indexHtml.includes('帮你自动删除/隐藏'));
+  assert.ok(indexHtml.includes('多平台独立策略'));
+  assert.ok(indexHtml.includes('支持多种决策模型'));
+  assert.ok(indexHtml.includes('Google Gemini Decision'));
+  assert.ok(indexHtml.includes('OpenAI Decisions API'));
+  assert.ok(indexHtml.includes('TypeSafe Jev'));
+  assert.equal(indexHtml.includes('100% 本地'), false);
+  assert.equal(indexHtml.includes('自动脱敏调试日志'), false);
+  assert.equal(indexHtml.includes('分批限流执行'), false);
   assert.ok(indexHtml.includes('Protect real discussions, not censor opinions.'));
   assert.ok(indexHtml.includes('./privacy.html'));
   assert.ok(indexHtml.includes('https://github.com/Pls-1q43/Troller-Breaker'));
   assert.ok(indexHtml.includes('https://github.com/Pls-1q43/Troller-Breaker/releases'));
   assert.equal(indexHtml.includes('href="https://github.com"'), false);
   assert.ok(indexHtml.includes('gemini-decision-2'));
-  assert.ok(indexHtml.includes('gemini-decision-1'));
+  assert.ok(indexHtml.includes('Decision 1'));
+  assert.equal(indexHtml.includes('完全在本地运行'), false);
 
   const docsIcon = fs.readFileSync('docs/icon.png');
   assert.equal(docsIcon.readUInt32BE(16), 128);

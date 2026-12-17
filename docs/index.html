@@ -639,35 +639,99 @@
       margin-bottom: 2px;
     }
 
-    .guard-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 16px 24px;
-      margin-top: 4px;
+    .guard-list {
+      margin: 4px 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
     }
 
-    .guard-item strong {
+    .guard-list li {
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    .guard-list li:first-child {
+      padding-top: 0;
+      border-top: none;
+    }
+
+    .guard-list strong {
       display: block;
       font-size: 14.5px;
       color: var(--ink);
       margin-bottom: 4px;
     }
 
-    .guard-item span {
+    .guard-list span {
       font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    .provider-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 4px;
+      flex: 1;
+    }
+
+    .provider-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .provider-card.recommended {
+      background: #fff9f8;
+      border-color: #f3c6c2;
+    }
+
+    .provider-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+
+    .provider-name {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 0;
+    }
+
+    .provider-rec {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      white-space: nowrap;
+    }
+
+    .provider-desc {
+      margin: 0;
+      font-size: 13px;
       color: var(--muted);
       line-height: 1.55;
     }
 
-    .mono-note {
+    .provider-meta {
       font-family: var(--font-mono);
-      font-size: 12.5px;
-      color: var(--ink-secondary);
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-sm);
-      padding: 10px 12px;
-      line-height: 1.55;
+      font-size: 11.5px;
+      color: var(--subtle);
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
     }
 
     /* Install Section */
@@ -913,7 +977,7 @@
       .demo-metrics {
         grid-template-columns: repeat(3, minmax(0, 1fr));
       }
-      .guard-grid {
+      .provider-grid {
         grid-template-columns: 1fr;
       }
       .steps-grid,
@@ -970,9 +1034,9 @@
 
         <div class="hero-grid">
           <div class="hero-copy">
-            <h1 data-i18n="heroTitle">不是为了审查，而是为了维护讨论。</h1>
+            <h1 data-i18n="heroTitle">不是为了审查，<br />而是为了维护讨论。</h1>
             <p class="hero-lead" data-i18n="heroLead">
-              喷子杀手（Troller Breaker）是一款本地运行的开源 Chrome 扩展，帮你自动过滤微博、X 与即刻评论区里的恶意挑刺、阴阳怪气和人身攻击，同时完整保留理性反驳与建设性观点。
+              喷子杀手（Troller Breaker）是一款开源 Chrome 扩展，帮你自动删除/隐藏微博、X 与即刻评论区里的恶意挑刺、阴阳怪气和人身攻击，同时完整保留理性反驳与建设性观点。
             </p>
             <div class="hero-actions">
               <a href="#install" class="btn-primary" data-i18n="heroPrimaryCta">安装 Chrome 插件</a>
@@ -987,7 +1051,7 @@
               </div>
               <div>
                 <p class="stat-label" data-i18n="stat2Label">数据架构</p>
-                <p class="stat-value" data-i18n="stat2Value">100% 本地 · 零服务器</p>
+                <p class="stat-value" data-i18n="stat2Value">BYOK 直连 · 零中转服务器</p>
               </div>
               <div>
                 <p class="stat-label" data-i18n="stat3Label">支持平台</p>
@@ -1058,7 +1122,7 @@
 
         <div class="bento">
           <article class="bento-card span-2">
-            <h3 data-i18n="bento1Title">三平台原生治理动作</h3>
+            <h3 data-i18n="bento1Title">多平台独立策略</h3>
             <p data-i18n="bento1Desc">
               每个平台均可独立配置为「清理模式」或「标记模式（仅标记、不自动执行）」，并自动将你已登录的本人账号加入白名单。
             </p>
@@ -1125,37 +1189,63 @@
           </article>
 
           <article class="bento-card">
-            <h3 data-i18n="bento3Title">严格 BYOK · 单 Key 每日 2 万次</h3>
-            <p data-i18n="bento3Desc">
-              默认推荐 Google Gemini Decision：优先调用 Decision 2，限额满后自动降级至 Decision 1。Google 免费层级为两者各提供每日 1 万次调用额度，单 Key 即可满足每日 2 万条评论检查。
+            <h3 data-i18n="bento4Title">零开发者服务器与防误伤机制</h3>
+            <p data-i18n="bento4Desc">
+              所有 API Key、白名单与处理记录仅保存在你本机的 Chrome 存储中，不经过任何开发者中转服务器。
             </p>
-            <div class="mono-note" data-i18n="bento3Mono">
-              gemini-decision-2 → gemini-decision-1<br />
-              OpenAI Decisions API · TypeSafe Jev · Custom Base URL
-            </div>
+            <ul class="guard-list">
+              <li>
+                <strong data-i18n="g1T">潜在喷子列表</strong>
+                <span data-i18n="g1D">自动汇总恶意评论超过 3 次的高频账号，支持一键加白名单或导出 CSV。</span>
+              </li>
+              <li>
+                <strong data-i18n="g2T">友善评论二次确认</strong>
+                <span data-i18n="g2D">批量操作只要包含低敌意友善评论，强制弹出二次确认，防止误删。</span>
+              </li>
+            </ul>
           </article>
 
           <article class="bento-card span-2">
-            <h3 data-i18n="bento4Title">零开发者服务器与防误伤机制</h3>
-            <p data-i18n="bento4Desc">
-              所有 API Key、白名单与处理记录仅保存在你本机的 Chrome 存储中，不经过任何第三方中转服务器。
+            <h3 data-i18n="bento3Title">支持多种决策模型</h3>
+            <p data-i18n="bento3Desc">
+              严格自带密钥（BYOK），由浏览器直连你选定的模型服务商，也支持自定义 Base URL 与代理网关。
             </p>
-            <div class="guard-grid">
-              <div class="guard-item">
-                <strong data-i18n="g1T">潜在喷子列表</strong>
-                <span data-i18n="g1D">自动汇总恶意评论超过 3 次的高频账号，支持一键加白名单或导出 CSV。</span>
+            <div class="provider-grid">
+              <div class="provider-card recommended">
+                <div>
+                  <div class="provider-head">
+                    <p class="provider-name">Google Gemini Decision</p>
+                    <span class="provider-rec" data-i18n="provRec">推荐</span>
+                  </div>
+                  <p class="provider-desc" data-i18n="prov1Desc">
+                    优先调用 Decision 2，限额满后自动降级至 Decision 1；免费层级单 Key 每日共 2 万次检查额度。
+                  </p>
+                </div>
+                <div class="provider-meta">gemini-decision-2 → 1</div>
               </div>
-              <div class="guard-item">
-                <strong data-i18n="g2T">友善评论二次确认</strong>
-                <span data-i18n="g2D">批量操作只要包含低敌意友善评论，强制弹出二次确认，防止误删。</span>
+
+              <div class="provider-card">
+                <div>
+                  <div class="provider-head">
+                    <p class="provider-name">OpenAI Decisions API</p>
+                  </div>
+                  <p class="provider-desc" data-i18n="prov2Desc">
+                    原生兼容 OpenAI Decisions 接口，支持自定义 Base URL 或企业中转服务。
+                  </p>
+                </div>
+                <div class="provider-meta">api.openai.com</div>
               </div>
-              <div class="guard-item">
-                <strong data-i18n="g3T">分批限流执行</strong>
-                <span data-i18n="g3D">大批量处理自动按 10 条/批间隔执行，降低平台风控触发风险。</span>
-              </div>
-              <div class="guard-item">
-                <strong data-i18n="g4T">自动脱敏调试日志</strong>
-                <span data-i18n="g4D">调试模式默认关闭，开启导出前自动抹除所有 API Key、Cookie 与 Token。</span>
+
+              <div class="provider-card">
+                <div>
+                  <div class="provider-head">
+                    <p class="provider-name">TypeSafe Jev</p>
+                  </div>
+                  <p class="provider-desc" data-i18n="prov3Desc">
+                    支持 TypeSafe System One 决策模型，适合已持有 Jev API Key 的创作者。
+                  </p>
+                </div>
+                <div class="provider-meta">api.typesafe.ai</div>
               </div>
             </div>
           </article>
@@ -1236,7 +1326,7 @@
             </div>
             <div class="step-item">
               <div class="step-idx">02</div>
-              <h4 data-i18n="cStep2T">配置本地 BYOK 模型</h4>
+              <h4 data-i18n="cStep2T">配置 BYOK 决策模型</h4>
               <p data-i18n="cStep2D">粘贴 Gemini API Key 即可享受 Decision 2 → Decision 1 自动降级（免费每日 2 万次）；也支持 OpenAI、Jev 或自定义代理。</p>
             </div>
             <div class="step-item">
@@ -1267,7 +1357,7 @@
           <details class="faq-item" open>
             <summary data-i18n="faq2Q">我的 API Key 和账号 Cookie 安全吗？</summary>
             <p data-i18n="faq2A">
-              完全在本地运行。开发者不运营任何后端服务器，API Key 仅保存在 chrome.storage.local 中，只直连你选定的 AI 接口；平台会话 Cookie 绝不会被发送至任何第三方域名。
+              不经过开发者服务器。API Key 仅保存在 chrome.storage.local 中，检测评论时由你的浏览器直连所选 AI 接口；平台会话 Cookie 绝不会被发送至任何第三方域名。
             </p>
           </details>
 
@@ -1325,14 +1415,14 @@
           metaLicense: 'MIT 开源',
           heroTitle: '不是为了审查，\n而是为了维护讨论。',
           heroLead:
-            '喷子杀手（Troller Breaker）是一款本地运行的开源 Chrome 扩展，帮你自动过滤微博、X 与即刻评论区里的恶意挑刺、阴阳怪气和人身攻击，同时完整保留理性反驳与建设性观点。',
+            '喷子杀手（Troller Breaker）是一款开源 Chrome 扩展，帮你自动删除/隐藏微博、X 与即刻评论区里的恶意挑刺、阴阳怪气和人身攻击，同时完整保留理性反驳与建设性观点。',
           heroPrimaryCta: '安装 Chrome 插件',
           heroPrivacyLink: '阅读隐私政策',
           heroSourceLink: '查看源码',
           stat1Label: '免费额度（单 Key）',
           stat1Value: '20,000 次 / 天',
           stat2Label: '数据架构',
-          stat2Value: '100% 本地 · 零服务器',
+          stat2Value: 'BYOK 直连 · 零中转服务器',
           stat3Label: '支持平台',
           stat3Value: '微博 · X · 即刻',
           demoTitle: '实时判定示例（点击切换）',
@@ -1345,7 +1435,7 @@
           metricAction: '执行动作',
           capTitle: '把该做的做透，不打扰正常讨论',
           capDesc: '每个平台独立开关与模式，所有敏感凭证只留存在你的浏览器本地。',
-          bento1Title: '三平台原生治理动作',
+          bento1Title: '多平台独立策略',
           bento1Desc:
             '每个平台均可独立配置为「清理模式」或「标记模式（仅标记、不自动执行）」，并自动将你已登录的本人账号加入白名单。',
           tblPlatform: '平台',
@@ -1369,20 +1459,20 @@
           dim3D: '刻意激怒、拉踩带节奏',
           dim4T: '辱骂 / 人身攻击 · 讽刺挖苦',
           dim4D: '直接贬损与冷嘲热讽',
-          bento3Title: '严格 BYOK · 单 Key 每日 2 万次',
+          bento3Title: '支持多种决策模型',
           bento3Desc:
-            '默认推荐 Google Gemini Decision：优先调用 Decision 2，限额满后自动降级至 Decision 1。Google 免费层级为两者各提供每日 1 万次调用额度，单 Key 即可满足每日 2 万条评论检查。',
-          bento3Mono: 'gemini-decision-2 → gemini-decision-1\nOpenAI Decisions API · TypeSafe Jev · Custom Base URL',
+            '严格自带密钥（BYOK），由浏览器直连你选定的模型服务商，也支持自定义 Base URL 与代理网关。',
+          provRec: '推荐',
+          prov1Desc:
+            '优先调用 Decision 2，限额满后自动降级至 Decision 1；免费层级单 Key 每日共 2 万次检查额度。',
+          prov2Desc: '原生兼容 OpenAI Decisions 接口，支持自定义 Base URL 或企业中转服务。',
+          prov3Desc: '支持 TypeSafe System One 决策模型，适合已持有 Jev API Key 的创作者。',
           bento4Title: '零开发者服务器与防误伤机制',
-          bento4Desc: '所有 API Key、白名单与处理记录仅保存在你本机的 Chrome 存储中，不经过任何第三方中转服务器。',
+          bento4Desc: '所有 API Key、白名单与处理记录仅保存在你本机的 Chrome 存储中，不经过任何开发者中转服务器。',
           g1T: '潜在喷子列表',
           g1D: '自动汇总恶意评论超过 3 次的高频账号，支持一键加白名单或导出 CSV。',
           g2T: '友善评论二次确认',
           g2D: '批量操作只要包含低敌意友善评论，强制弹出二次确认，防止误删。',
-          g3T: '分批限流执行',
-          g3D: '大批量处理自动按 10 条/批间隔执行，降低平台风控触发风险。',
-          g4T: '自动脱敏调试日志',
-          g4D: '调试模式默认关闭，开启导出前自动抹除所有 API Key、Cookie 与 Token。',
           instTitle: '安装与上手，一分钟完成',
           instDesc: '支持通过 Chrome 应用商店安装，也可直接下载 GitHub Releases 开源压缩包离线加载。',
           tabUnpacked: 'GitHub Releases 离线安装（推荐）',
@@ -1403,7 +1493,7 @@
           cwsKeyCta: '获取免费 Gemini API Key',
           cStep1T: '选择守护平台与模式',
           cStep1D: '勾选微博、X 或即刻。建议先开启「标记模式」观察 1–2 轮判定结果，确认符合口味再切至「清理模式」。',
-          cStep2T: '配置本地 BYOK 模型',
+          cStep2T: '配置 BYOK 决策模型',
           cStep2D: '粘贴 Gemini API Key 即可享受 Decision 2 → Decision 1 自动降级（免费每日 2 万次）；也支持 OpenAI、Jev 或自定义代理。',
           cStep3T: '保持浏览器登录状态',
           cStep3D: '在同一 Chrome 浏览器中正常登录对应平台，扩展将按设定间隔自动静默巡检新评论。',
@@ -1413,7 +1503,7 @@
             '不会一刀切。模型结合原帖上下文独立评估敌意与语气，理性反驳、观点分歧与善意建议会被保留；你也可以先用「标记模式」复核，并随时调整不友善阈值或加入白名单。',
           faq2Q: '我的 API Key 和账号 Cookie 安全吗？',
           faq2A:
-            '完全在本地运行。开发者不运营任何后端服务器，API Key 仅保存在 chrome.storage.local 中，只直连你选定的 AI 接口；平台会话 Cookie 绝不会被发送至任何第三方域名。',
+            '不经过开发者服务器。API Key 仅保存在 chrome.storage.local 中，检测评论时由你的浏览器直连所选 AI 接口；平台会话 Cookie 绝不会被发送至任何第三方域名。',
           faq3Q: 'AI 调用需要花钱吗？',
           faq3A:
             '默认推荐 Google Gemini Decision。目前 Google 免费层级为 Decision 2 与 Decision 1 每个 Key 每日各提供 1 万次调用额度，插件会自动降级衔接，单 Key 免费即可覆盖每日 2 万条评论检查。',
@@ -1436,14 +1526,14 @@
           metaLicense: 'MIT Open Source',
           heroTitle: 'Protect real discussions, not censor opinions.',
           heroLead:
-            'Troller Breaker is a local-only, open-source Chrome extension that filters sarcasm, nitpicking, and hostile replies on Weibo, X (Twitter), and Jike—while keeping respectful disagreement intact.',
+            'Troller Breaker is an open-source Chrome extension that automatically deletes or hides sarcasm, nitpicking, and hostile replies on Weibo, X (Twitter), and Jike—while keeping respectful disagreement intact.',
           heroPrimaryCta: 'Install Extension',
           heroPrivacyLink: 'Privacy Policy',
           heroSourceLink: 'Source Code',
           stat1Label: 'Free tier per key',
           stat1Value: '20,000 checks / day',
           stat2Label: 'Architecture',
-          stat2Value: 'Local-Only · Zero Servers',
+          stat2Value: 'BYOK Direct API · Zero Proxy',
           stat3Label: 'Platforms',
           stat3Value: 'Weibo · X · Jike',
           demoTitle: 'Live Scoring Preview (Click to switch)',
@@ -1457,7 +1547,7 @@
           capTitle: 'Built for signal, never heavy-handed censorship',
           capDesc:
             'Independent toggles and modes per platform, with every credential kept strictly inside your local browser.',
-          bento1Title: 'Native Moderation Across Three Platforms',
+          bento1Title: 'Per-Platform Moderation Policies',
           bento1Desc:
             'Configure each platform independently in Auto-Clean or Flag Only mode, with automatic self-account whitelisting.',
           tblPlatform: 'Platform',
@@ -1482,21 +1572,21 @@
           dim3D: 'Deliberate baiting & flame-war instigation',
           dim4T: 'Insults & Sarcasm',
           dim4D: 'Personal attacks, mockery, and condescension',
-          bento3Title: 'Strict BYOK · 20,000 Free Checks/Day',
+          bento3Title: 'Multiple Decision Models',
           bento3Desc:
-            'Recommended Google Gemini Decision prioritizes Decision 2 and automatically falls back to Decision 1 when quota is full. Google’s free tier provides 10,000 calls/day for each—20,000 checks/day with a single key.',
-          bento3Mono: 'gemini-decision-2 → gemini-decision-1\nOpenAI Decisions API · TypeSafe Jev · Custom Base URL',
+            'Strict BYOK — connects directly from your browser to your chosen provider, with custom Base URL and proxy support.',
+          provRec: 'Recommended',
+          prov1Desc:
+            'Prioritizes Decision 2 and auto-falls back to Decision 1 when full — 20,000 free checks/day per key.',
+          prov2Desc: 'Native OpenAI Decisions API support, plus custom Base URLs and relays.',
+          prov3Desc: 'Supports the TypeSafe System One engine for existing Jev API key holders.',
           bento4Title: 'Zero Developer Servers & Built-In Safeguards',
           bento4Desc:
-            'Your API keys, whitelists, and moderation logs stay exclusively in chrome.storage.local—zero proxy servers, zero telemetry.',
+            'Your API keys, whitelists, and moderation logs stay exclusively in chrome.storage.local—zero developer proxy servers.',
           g1T: 'Repeat Offenders',
           g1D: 'Aggregates accounts with > 3 hostile replies for one-click whitelisting or CSV export.',
           g2T: 'Friendly-Reply Confirmation',
           g2D: 'Forces a confirmation prompt whenever a bulk action includes any friendly comment.',
-          g3T: 'Chunked Rate-Safe Batches',
-          g3D: 'Processes bulk cleanups in paced batches of 10 to respect platform rate limits.',
-          g4T: 'Redacted Debug Logs',
-          g4D: 'Opt-in diagnostic logs strip all API keys, cookies, and tokens before export.',
           instTitle: 'Up and running in one minute',
           instDesc:
             'Load the open-source ZIP from GitHub Releases directly, or follow the quick setup after installing from Chrome Web Store.',
@@ -1518,7 +1608,7 @@
           cwsKeyCta: 'Get Free Gemini API Key',
           cStep1T: 'Pick Platforms & Mode',
           cStep1D: 'Enable Weibo, X, or Jike. Run 1–2 rounds in Flag Only mode first, then switch to Auto-Clean whenever ready.',
-          cStep2T: 'Configure Local BYOK',
+          cStep2T: 'Configure BYOK Model',
           cStep2D: 'Paste your Gemini key for Decision 2 → Decision 1 auto-fallback (20k free checks/day), or use OpenAI, Jev, or a custom Base URL.',
           cStep3T: 'Stay Signed In',
           cStep3D: 'Keep your normal browser sessions logged into Weibo, X, or Jike so background checks run quietly on schedule.',
