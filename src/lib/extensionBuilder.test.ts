@@ -5,7 +5,7 @@ import { buildExtensionFiles } from './extensionBuilder';
 import { CWS_LAUNCH_KIT } from './cwsLaunchKit';
 import { generateShieldIconPng } from './pngIcon';
 
-test('buildExtensionFiles produces a v1.1.0 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
+test('buildExtensionFiles produces a v1.1.1 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
   const files = buildExtensionFiles({
     unfriendlyThreshold: 0.78,
     minHostilityScore: 1.5,
@@ -39,7 +39,7 @@ test('buildExtensionFiles produces a v1.1.0 multi-provider i18n BYOK MV3 extensi
   });
 
   const paths = files.map((f) => f.path);
-  assert.equal(files.length, 13, 'Expected 13 source files in v1.1.0 extension');
+  assert.equal(files.length, 13, 'Expected 13 source files in v1.1.1 extension');
   for (const required of [
     'manifest.json',
     '_locales/zh_CN/messages.json',
@@ -79,7 +79,7 @@ test('buildExtensionFiles produces a v1.1.0 multi-provider i18n BYOK MV3 extensi
   const manifestEntry = files.find((f) => f.path === 'manifest.json')!;
   const manifest = JSON.parse(manifestEntry.content);
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.1.0');
+  assert.equal(manifest.version, '1.1.1');
   assert.equal(manifest.default_locale, 'zh_CN');
   assert.equal(manifest.background.type, undefined, 'Classic SW required for importScripts("i18n.js")');
   assert.equal(manifest.options_ui.open_in_tab, true);
@@ -1491,6 +1491,329 @@ test('Threads session detection, SSR /activity/replies Relay extraction, and Gra
   assert.equal(debugJson.includes('threads_sess_abc'), false, 'Debug log must never leak Threads sessionid');
   assert.equal(debugJson.includes('threads_csrf_xyz'), false, 'Debug log must never leak Threads csrftoken');
   assert.equal(debugJson.includes('mock_fb_dtsg_token_123'), false, 'Debug log must never leak fb_dtsg');
+});
+
+test('Threads ActivityFeedV2 notifications (text_fragments / inline_post / actor) extracts replies and logs PII-free schema when empty', async () => {
+  const files = buildExtensionFiles();
+  const nowSec = Math.floor(Date.now() / 1000) - 60;
+  let scenario: 'v2_replies' | 'unknown_empty' = 'v2_replies';
+
+  const makeHtml = (notificationsObj: unknown) => {
+    const relayPayload = {
+      require: [
+        [
+          'ScheduledServerJS',
+          'handle',
+          null,
+          [
+            {
+              __bbox: {
+                require: [
+                  [
+                    'RelayPrefetchedStreamCache',
+                    'next',
+                    [],
+                    [
+                      'adp_BarcelonaActivityFeedV2StoryListContainerQueryRelayPreloader_6b24cf24',
+                      {
+                        __bbox: {
+                          complete: true,
+                          result: {
+                            data: {
+                              notifications: notificationsObj,
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  ],
+                ],
+              },
+            },
+          ],
+        ],
+      ],
+    };
+    return `<!doctype html><html><body>
+      <script type="application/json" data-sjs>{"define":[["DTSGInitialData",[],{"token":"dtsg_v2"}],["LSD",[],{"token":"lsd_v2"}]]}</script>
+      <script type="application/json" data-sjs>${JSON.stringify(relayPayload)}</script>
+    </body></html>`;
+  };
+
+  const v2Notifications = {
+    edges: [
+      {
+        node: {
+          __typename: 'XDTActivityFeedStory',
+          story_type: 1582,
+          notification_id: 'notif_v2_888',
+          created_time: nowSec,
+          destination_url: '/@real_replier/post/D9ReplyCode',
+          actor: { pk: '888001', username: 'real_replier' },
+          inline_post: {
+            pk: '352999111222',
+            code: 'D9ReplyCode',
+            text_post_app_info: {
+              text_fragments: {
+                fragments: [
+                  { fragment_type: 'PLAINTEXT', plaintext: '你这观点完全站不住脚吧' },
+                ],
+              },
+            },
+          },
+        },
+      },
+      {
+        node: {
+          __typename: 'XDTActivityFeedStory',
+          story_type: 60,
+          notification_id: 'notif_like_ignored',
+          created_time: nowSec,
+          context: { text: 'someone liked your thread' },
+          actor: { pk: '888002', username: 'liker_user' },
+        },
+      },
+    ],
+  };
+
+  const unknownNotifications = {
+    edges: [
+      {
+        node: {
+          mystery_field: 'PRIVATE_USER_TEXT_MUST_NOT_LEAK',
+          mystery_user: 'secret_handle_xyz',
+          nested_meta: { count: 42 },
+        },
+      },
+    ],
+  };
+
+  const { sendMessage, store } = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      const isThreads =
+        (typeof query.url === 'string' && query.url.includes('threads.com')) ||
+        query.domain === 'threads.com';
+      if (!isThreads) return [];
+      const all = [
+        { name: 'sessionid', value: 'threads_v2_sess', domain: '.threads.com' },
+        { name: 'csrftoken', value: 'threads_v2_csrf', domain: '.threads.com' },
+        { name: 'ds_user_id', value: '7770001', domain: '.threads.com' },
+      ];
+      return query.name ? all.filter((c) => c.name === query.name) : all;
+    },
+    fetchHandler: async (url) => {
+      if (url.includes('/activity/replies')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () => makeHtml(scenario === 'v2_replies' ? v2Notifications : unknownNotifications),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      debugMode: true,
+      platforms: {
+        weibo: { enabled: false, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: true, mode: 'auto' },
+      },
+    },
+  });
+
+  // 1) V2 GraphQL notifications with text_fragments & numeric story_type extracts cleanly
+  scenario = 'v2_replies';
+  const r1 = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: false });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.pulledCount, 1);
+  const queue = store.queue as Array<{ id: string; authorName: string; text: string; commentUrl: string }>;
+  assert.equal(queue[0].id, '352999111222');
+  assert.equal(queue[0].authorName, 'real_replier');
+  assert.equal(queue[0].text, '你这观点完全站不住脚吧');
+  assert.equal(queue[0].commentUrl, 'https://www.threads.com/@real_replier/post/D9ReplyCode');
+
+  // 2) Unknown schema emits PII-free notificationsShape (keys + types only, zero raw text/usernames)
+  scenario = 'unknown_empty';
+  const r2 = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: false });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.pulledCount, 0);
+  const debugRes = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  const debugJson = JSON.stringify(debugRes.report);
+  assert.ok(debugJson.includes('"notificationsShape"'), 'Empty Threads trace must include notificationsShape');
+  assert.ok(debugJson.includes('"mystery_field"'), 'notificationsShape must include structural key names');
+  assert.equal(
+    debugJson.includes('PRIVATE_USER_TEXT_MUST_NOT_LEAK'),
+    false,
+    'notificationsShape must NEVER leak raw string values',
+  );
+  assert.equal(
+    debugJson.includes('secret_handle_xyz'),
+    false,
+    'notificationsShape must NEVER leak usernames',
+  );
+});
+
+test('Threads ActivityFeedV2 story node uses body/ufi_media (not subtitle original post), sender_users, replaces stale broken queue items, and logs untruncated PII-free storyNodeShape', async () => {
+  const files = buildExtensionFiles();
+  const nowSec = Math.floor(Date.now() / 1000) - 90;
+  const nowIso = new Date(nowSec * 1000).toISOString();
+
+  const relayPayload = {
+    require: [
+      [
+        'ScheduledServerJS',
+        'handle',
+        null,
+        [
+          {
+            __bbox: {
+              require: [
+                [
+                  'RelayPrefetchedStreamCache',
+                  'next',
+                  [],
+                  [
+                    'adp_BarcelonaActivityFeedV2StoryListContainerQueryRelayPreloader_real',
+                    {
+                      __bbox: {
+                        complete: true,
+                        result: {
+                          data: {
+                            notifications: {
+                              edges: [
+                                { cursor: null, node: { __typename: 'XDTActivityBucket', bucket_type: 'TODAY' } },
+                                {
+                                  cursor: 'cursor_123',
+                                  node: {
+                                    __typename: 'XDTActivityFeedStory',
+                                    pk: 'story_notification_pk_that_is_41_chars_xx',
+                                    notif_name: 'barcelona_reply',
+                                    story_type: 1582,
+                                    timestamp: nowSec,
+                                    title: { text: 'commenter_bob' },
+                                    subtitle: { text: '这是我自己的原帖，绝对不能被当成评论正文！' },
+                                    body: { text: '评论者的真实回复：写得太敷衍了吧' },
+                                    destination: 'https://www.threads.com/@commenter_bob/post/DRealReply1',
+                                    sender_users: [
+                                      { pk: '99887766', username: 'commenter_bob', full_name: 'Bob' },
+                                    ],
+                                    ufi_media: {
+                                      pk: '358877665544332211',
+                                      code: 'DRealReply1',
+                                      user: { pk: '99887766', username: 'commenter_bob' },
+                                    },
+                                  },
+                                },
+                              ],
+                              page_info: { end_cursor: 'end', has_next_page: false },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  ],
+                ],
+              ],
+            },
+          },
+        ],
+      ],
+    ],
+  };
+
+  const html = `<!doctype html><html><body>
+    <script type="application/json" data-sjs>{"define":[["DTSGInitialData",[],{"token":"dtsg_real"}],["LSD",[],{"token":"lsd_real"}]]}</script>
+    <script type="application/json" data-sjs>${JSON.stringify(relayPayload)}</script>
+  </body></html>`;
+
+  const { sendMessage, store } = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      const isThreads =
+        (typeof query.url === 'string' && query.url.includes('threads.com')) ||
+        query.domain === 'threads.com';
+      if (!isThreads) return [];
+      const all = [
+        { name: 'sessionid', value: 'threads_real_sess', domain: '.threads.com' },
+        { name: 'csrftoken', value: 'threads_real_csrf', domain: '.threads.com' },
+        { name: 'ds_user_id', value: '11223344', domain: '.threads.com' },
+      ];
+      return query.name ? all.filter((c) => c.name === query.name) : all;
+    },
+    fetchHandler: async (url) => {
+      if (url.includes('/activity/replies')) {
+        return { ok: true, status: 200, json: async () => ({}), text: async () => html };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  // Seed a stale broken Threads item from the old parser (authorName='Threads 用户', no URLs, same timestamp)
+  store.queue = [
+    {
+      id: 'story_notification_pk_that_is_41_chars_xx',
+      platform: 'threads',
+      authorName: 'Threads 用户',
+      authorUid: '',
+      text: '这是我自己的原帖，绝对不能被当成评论正文！',
+      postExcerpt: '（Threads 原帖）',
+      postUrl: '',
+      commentUrl: '',
+      targetId: '',
+      createdAt: nowIso,
+      status: 'kept',
+    },
+  ];
+  store.seenIds = ['threads:story_notification_pk_that_is_41_chars_xx'];
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      debugMode: true,
+      platforms: {
+        weibo: { enabled: false, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: true, mode: 'auto' },
+      },
+    },
+  });
+
+  const res = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: false });
+  assert.equal(res.ok, true);
+  assert.equal(res.pulledCount, 1);
+
+  const queue = store.queue as Array<{
+    id: string;
+    authorName: string;
+    authorUid: string;
+    text: string;
+    postExcerpt: string;
+    commentUrl: string;
+  }>;
+  assert.equal(queue.length, 1, 'Stale malformed Threads item should be replaced rather than duplicated');
+  assert.equal(queue[0].id, '358877665544332211');
+  assert.equal(queue[0].authorName, 'commenter_bob');
+  assert.equal(queue[0].authorUid, '99887766');
+  assert.equal(queue[0].text, '评论者的真实回复：写得太敷衍了吧');
+  assert.ok(queue[0].postExcerpt.includes('这是我自己的原帖'));
+  assert.equal(queue[0].commentUrl, 'https://www.threads.com/@commenter_bob/post/DRealReply1');
+
+  const debugRes = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  const entries = (debugRes.report as { entries: Array<{ event: string; detail?: Record<string, unknown> }> }).entries;
+  const trace = entries.find((e) => e.event === 'threads.fetch_trace');
+  assert.ok(trace && trace.detail && trace.detail.storyNodeShape, 'Trace must include untruncated storyNodeShape');
+  const shapeJson = JSON.stringify(trace.detail.storyNodeShape);
+  assert.equal(shapeJson.includes('[TRUNCATED]'), false, 'storyNodeShape must not be truncated by sanitizeDebugValue');
+  assert.equal(shapeJson.includes('这是我自己的原帖'), false, 'storyNodeShape must never leak original post text');
+  assert.equal(shapeJson.includes('评论者的真实回复'), false, 'storyNodeShape must never leak reply text');
+  assert.equal(shapeJson.includes('commenter_bob'), false, 'storyNodeShape must never leak usernames');
+  assert.ok(shapeJson.includes('url(https://www.threads.com/@*/post/*)'), 'destination should be masked to URL pattern');
 });
 
 test('generateShieldIconPng emits valid PNG signatures for 16, 48, and 128px icons', () => {

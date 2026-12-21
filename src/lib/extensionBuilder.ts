@@ -9,7 +9,7 @@ import { buildExtensionI18nJs, buildExtensionLocaleFiles } from './extensionI18n
 import type { ExtensionFileEntry, GuardPolicyConfig } from './types';
 
 /**
- * Generates the complete, publish-ready Manifest V3 Chrome Extension source files (v1.1.0)
+ * Generates the complete, publish-ready Manifest V3 Chrome Extension source files (v1.1.1)
  * supporting 微博 (weibo.com · delete), X (x.com · Hide reply), 即刻 (web.okjike.com · Collapse & Mute),
  * and Threads (threads.com · Hide for everyone)
  * with independent platform toggles & execution modes (清理模式 / 标记模式),
@@ -46,7 +46,7 @@ export function buildExtensionFiles(
       manifest_version: 3,
       default_locale: 'zh_CN',
       name: '__MSG_extName__',
-      version: '1.1.0',
+      version: '1.1.1',
       description: '__MSG_extDescription__',
       homepage_url: 'https://tb.1q43.blog',
       permissions: [
@@ -150,17 +150,17 @@ export function buildExtensionFiles(
 
   const defaultProvidersJson = JSON.stringify(DEFAULT_DECISION_PROVIDERS.providers, null, 2);
 
-  const backgroundJs = `// 喷子杀手 / Troller Breaker MV3 Service Worker (v1.1.0 · Weibo + X + Jike + Threads · Multi-Provider · i18n · BYOK)
+  const backgroundJs = `// 喷子杀手 / Troller Breaker MV3 Service Worker (v1.1.1 · Weibo + X + Jike + Threads · Multi-Provider · i18n · BYOK)
 // 1. Weibo: /ajax/message/cmt?subtype=0&page=1 (fetch), /ajax/statuses/destroyComment (delete)
 // 2. X: /i/api/2/notifications/mentions.json (fetch), GraphQL ModerateTweet (Hide reply)
 // 3. Jike: api.ruguoapp.com/1.0/notifications/list (fetch), /1.0/comments/hide + /1.0/notifications/stop (collapse & mute)
-// 4. Threads: threads.com/api/v1/text_feed/text_app_inbox/ (fetch), /api/v1/text_feed/{id}/hide/ (Hide for everyone)
+// 4. Threads: threads.com/activity/replies SSR Relay (fetch), /api/graphql Hide for everyone
 // 5. Decision Providers: Gemini Decision (Decision 2 -> Decision 1 auto-fallback) / OpenAI Decisions API / TypeSafe Jev (customizable Base URLs, BYOK)
 
 importScripts('i18n.js');
 
 const ALARM_NAME = 'MULTI_PLATFORM_GUARD_POLL';
-const EXTENSION_VERSION = '1.1.0';
+const EXTENSION_VERSION = '1.1.1';
 const POTENTIAL_TROLL_MIN_EXCLUSIVE = 3;
 const BATCH_CLEAN_CHUNK_SIZE = 10;
 const BATCH_CLEAN_DELAY_MS = 3000;
@@ -945,32 +945,6 @@ async function getThreadsSession(cachedSelf, opts = {}) {
     selfName = threadsRuntimeCache.viewerUsername;
   }
 
-  if (!opts.skipNetworkProbe && loggedIn && csrftoken && !selfName) {
-    try {
-      await ensurePlatformHeaderRules();
-      const res = await fetchJsonWithTimeout(
-        \`\${baseOrigin}/api/v1/accounts/current_user/?edit=true\`,
-        {
-          method: 'GET',
-          credentials: 'include',
-          headers: {
-            Accept: '*/*',
-            'x-csrftoken': csrftoken,
-            'x-ig-app-id': THREADS_WEB_APP_ID,
-            'x-asbd-id': THREADS_WEB_ASBD_ID,
-            'x-requested-with': 'XMLHttpRequest',
-          },
-        },
-        3000,
-      );
-      if (res.ok && res.data?.user?.username) {
-        selfName = String(res.data.user.username).trim();
-      }
-    } catch {
-      // ignore profile probe failure
-    }
-  }
-
   return {
     loggedIn,
     csrftoken,
@@ -1709,14 +1683,20 @@ async function collapseAndMuteJikeComment(item, cachedToken, cachedRefreshToken 
 // ==================== Threads：拉取收到的回复 & 对所有人隐藏 (Hide for everyone) ====================
 
 function normalizeThreadsTsMs(raw, fallbackMs) {
+  const toMs = (n) => {
+    if (!Number.isFinite(n) || n <= 0) return fallbackMs;
+    if (n > 1e17) return Math.floor(n / 1e6);
+    if (n > 1e14) return Math.floor(n / 1e3);
+    return n < 1e12 ? n * 1000 : n;
+  };
   if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return raw < 1e12 ? raw * 1000 : raw;
+    return toMs(raw);
   }
   if (typeof raw === 'string' && raw.trim()) {
     const trimmed = raw.trim();
     if (/^\\d+(\\.\\d+)?$/.test(trimmed)) {
       const n = Number(trimmed);
-      if (Number.isFinite(n)) return n < 1e12 ? n * 1000 : n;
+      if (Number.isFinite(n)) return toMs(n);
     }
     const parsed = Date.parse(trimmed);
     if (Number.isFinite(parsed)) return parsed;
@@ -1846,118 +1826,529 @@ function normalizeThreadsMediaId(raw) {
   return s;
 }
 
-function buildThreadsReplyItem(candidate, nowMs, cutoffMs, selfUid, selfUsername) {
-  const args = candidate?.args || candidate?.story_data || {};
+function extractThreadsText(val, depth = 0) {
+  if (val == null || depth > 4) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val !== 'object') return '';
+  if (Array.isArray(val)) {
+    const parts = val
+      .map((item) => extractThreadsText(item, depth + 1))
+      .filter(Boolean);
+    return parts.join(' ').trim();
+  }
+  if (typeof val.plaintext === 'string' && val.plaintext.trim()) return val.plaintext.trim();
+  if (typeof val.text === 'string' && val.text.trim()) return val.text.trim();
+  if (val.text && typeof val.text === 'object') {
+    const nested = extractThreadsText(val.text, depth + 1);
+    if (nested) return nested;
+  }
+  if (Array.isArray(val.fragments)) {
+    const joined = val.fragments
+      .map((f) => (typeof f === 'string' ? f : String(f?.plaintext || f?.text || '')))
+      .join('')
+      .trim();
+    if (joined) return joined;
+  }
+  for (const key of ['text_fragments', 'caption', 'rich_text', 'body_text', 'body', 'subtext', 'context', 'snippet', 'message']) {
+    if (val[key] != null) {
+      const nested = extractThreadsText(val[key], depth + 1);
+      if (nested) return nested;
+    }
+  }
+  if (val.text_post_app_info?.text_fragments) {
+    const nested = extractThreadsText(val.text_post_app_info.text_fragments, depth + 1);
+    if (nested) return nested;
+  }
+  return '';
+}
+
+function maskThreadsUrlPattern(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'str(0)';
+  const m = s.match(/^([a-z][a-z0-9+.-]*:\\/\\/[^/?#]+)?([^?#]*)(\\?[^#]*)?/i);
+  if (!m) return \`str(\${s.length})\`;
+  const origin = m[1] || '';
+  const pathname = (m[2] || '')
+    .replace(/\\/@[^/]+/g, '/@*')
+    .replace(/\\/(?:post|t|p)\\/[A-Za-z0-9_-]+/g, '/post/*')
+    .replace(/\\/[0-9_]{6,}/g, '/*');
+  const qs = m[3]
+    ? '?' +
+      m[3]
+        .slice(1)
+        .split('&')
+        .map((pair) => pair.split('=')[0] + '=*')
+        .slice(0, 8)
+        .join('&')
+    : '';
+  return \`url(\${origin}\${pathname}\${qs})\`.slice(0, 120);
+}
+
+const THREADS_SHAPE_ENUM_KEYS = new Set([
+  '__typename',
+  'notif_name',
+  'story_type',
+  'native_feed_type',
+  'bucket_type',
+]);
+const THREADS_SHAPE_URL_KEYS = new Set([
+  'destination',
+  'icon_destination',
+  'url',
+  'uri',
+  'href',
+  'web_url',
+  'path',
+  'route',
+  'deeplink',
+  'permalink',
+]);
+
+function describeThreadsPayloadShape(value, depth = 0, maxDepth = 4) {
+  if (value === null) return 'null';
+  if (value === undefined) return 'undef';
+  const t = typeof value;
+  if (t === 'string') return \`str(\${value.length})\`;
+  if (t === 'number') {
+    const digits = String(Math.floor(Math.abs(value))).length;
+    return \`num(\${digits}d)\`;
+  }
+  if (t === 'boolean') return 'bool';
+  if (Array.isArray(value)) {
+    if (depth >= maxDepth) return \`arr(\${value.length})\`;
+    return {
+      _arr: value.length,
+      sample: value.slice(0, 2).map((el) => describeThreadsPayloadShape(el, depth + 1, maxDepth)),
+    };
+  }
+  if (t === 'object') {
+    const keys = Object.keys(value);
+    if (depth >= maxDepth) return \`obj(\${keys.slice(0, 14).join(',')})\`;
+    const out = {};
+    for (const k of keys.slice(0, 26)) {
+      if (
+        k === 'rsrcMap' ||
+        k === 'compMap' ||
+        k === 'consistency' ||
+        k === '__module_component' ||
+        k === '__module_operation'
+      ) {
+        continue;
+      }
+      const v = value[k];
+      if (THREADS_SHAPE_ENUM_KEYS.has(k) && (typeof v === 'string' || typeof v === 'number')) {
+        out[k] = String(v).slice(0, 60);
+      } else if (THREADS_SHAPE_URL_KEYS.has(k) && typeof v === 'string') {
+        out[k] = maskThreadsUrlPattern(v);
+      } else {
+        out[k] = describeThreadsPayloadShape(v, depth + 1, maxDepth);
+      }
+    }
+    if (keys.length > 26) out._moreKeys = keys.length - 26;
+    return out;
+  }
+  return t;
+}
+
+function pickFirstThreadsUser(val) {
+  if (!val) return null;
+  if (Array.isArray(val)) {
+    for (const el of val) {
+      const picked = pickFirstThreadsUser(el);
+      if (picked) return picked;
+    }
+    return null;
+  }
+  if (typeof val === 'object') {
+    if (Array.isArray(val.nodes)) return pickFirstThreadsUser(val.nodes);
+    if (Array.isArray(val.edges)) return pickFirstThreadsUser(val.edges.map((e) => e?.node));
+    if (val.user && typeof val.user === 'object') return val.user;
+    if (
+      val.username ||
+      val.handle ||
+      val.pk ||
+      val.id ||
+      val.strong_id__ ||
+      val.fbid_v2 ||
+      val.full_name
+    ) {
+      return val;
+    }
+  }
+  return null;
+}
+
+function extractThreadsDestination(val, depth = 0) {
+  if (!val || depth > 3) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val !== 'object') return '';
+  for (const key of [
+    'url',
+    'uri',
+    'web_url',
+    'href',
+    'permalink',
+    'path',
+    'route',
+    'deeplink',
+    'destination',
+    'target_url',
+  ]) {
+    if (typeof val[key] === 'string' && val[key].trim()) {
+      return val[key].trim();
+    }
+  }
+  for (const key of ['destination', 'target', 'link', 'web_link', 'nav_target']) {
+    if (val[key] && typeof val[key] === 'object') {
+      const nested = extractThreadsDestination(val[key], depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return '';
+}
+
+function resolveThreadsWebUrl(rawDest, fallbackHandle = '') {
+  const s = String(rawDest || '').trim();
+  if (!s) return '';
+  if (/^https?:\\/\\/(?:www\\.)?threads\\.(?:com|net)\\//i.test(s)) {
+    return s.replace(/^https?:\\/\\/(?:www\\.)?threads\\.net\\//i, 'https://www.threads.com/');
+  }
+  if (s.startsWith('/')) {
+    return \`https://www.threads.com\${s}\`;
+  }
+  const codeMatch =
+    s.match(/[?&](?:code|shortcode|media_code|post_code)=([A-Za-z0-9_-]{5,})/i) ||
+    s.match(/(?:^|\\/)post\\/([A-Za-z0-9_-]{5,})/i) ||
+    s.match(/(?:^|\\/)t\\/([A-Za-z0-9_-]{5,})/i);
+  if (codeMatch) {
+    const code = codeMatch[1];
+    return fallbackHandle
+      ? \`https://www.threads.com/@\${encodeURIComponent(fallbackHandle)}/post/\${encodeURIComponent(code)}\`
+      : \`https://www.threads.com/t/\${encodeURIComponent(code)}\`;
+  }
+  const userPostMatch = s.match(/@([A-Za-z0-9._]+)\\/post\\/([A-Za-z0-9_-]{5,})/i);
+  if (userPostMatch) {
+    return \`https://www.threads.com/@\${encodeURIComponent(userPostMatch[1])}/post/\${encodeURIComponent(userPostMatch[2])}\`;
+  }
+  return '';
+}
+
+function parseThreadsLoggingContext(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function bumpRejectStat(opts, reason) {
+  if (!opts || !opts.stats) return;
+  opts.stats[reason] = (opts.stats[reason] || 0) + 1;
+}
+
+function buildThreadsReplyItem(candidate, nowMs, cutoffMs, selfUid, selfUsername, opts = {}) {
+  if (!candidate || typeof candidate !== 'object') return null;
+
+  const args =
+    candidate?.args ||
+    candidate?.story_data ||
+    candidate?.notification_data ||
+    candidate?.story ||
+    candidate?.notification ||
+    {};
+  const logCtx = parseThreadsLoggingContext(candidate?.logging_context || args?.logging_context);
+
   const postObj =
+    candidate?.ufi_media ||
     candidate?.reply_post ||
     candidate?.post ||
-    candidate?.media ||
+    candidate?.inline_post ||
+    candidate?.referenced_post ||
     candidate?.target_post ||
-    (candidate?.caption || candidate?.text_post_app_info ? candidate : null);
+    candidate?.notification_post ||
+    candidate?.attached_post ||
+    candidate?.source_post ||
+    candidate?.media ||
+    candidate?.inline_media ||
+    candidate?.target_media ||
+    candidate?.source_media ||
+    candidate?.reply_media ||
+    candidate?.thread_item?.post ||
+    candidate?.thread_item ||
+    candidate?.reply ||
+    candidate?.comment ||
+    args?.post ||
+    args?.media ||
+    args?.reply_post ||
+    args?.target_post ||
+    (candidate?.caption || candidate?.text_post_app_info || candidate?.text_fragments ? candidate : null);
+
   const parentObj =
     candidate?.parent_post ||
     candidate?.root_post ||
+    candidate?.original_post ||
+    candidate?.context_post ||
     postObj?.text_post_app_info?.reply_to_post ||
     postObj?.parent_post ||
+    args?.parent_post ||
     null;
+
+  const isActivityV2Story = Boolean(
+    candidate?.ufi_media ||
+      candidate?.sender_users ||
+      candidate?.aggregated_senders ||
+      candidate?.notif_name ||
+      candidate?.story_type !== undefined ||
+      Object.prototype.hasOwnProperty.call(candidate, 'body'),
+  );
 
   const notifName = String(
     candidate?.notif_name ||
       candidate?.notification_type ||
+      candidate?.activity_type ||
+      candidate?.story_category ||
       candidate?.type ||
       candidate?.story_type ||
+      candidate?.__typename ||
+      args?.notif_name ||
+      args?.notification_type ||
       args?.story_type ||
       '',
   ).toLowerCase();
-  const destination = String(args?.destination || candidate?.destination || '').toLowerCase();
-  const contextText = String(candidate?.context || args?.text || args?.rich_text || '').toLowerCase();
+
+  const destination =
+    extractThreadsDestination(args?.destination) ||
+    extractThreadsDestination(args?.url) ||
+    extractThreadsDestination(args?.deeplink) ||
+    extractThreadsDestination(candidate?.destination) ||
+    extractThreadsDestination(candidate?.destination_url) ||
+    extractThreadsDestination(candidate?.url) ||
+    extractThreadsDestination(candidate?.deeplink) ||
+    extractThreadsDestination(candidate?.permalink) ||
+    extractThreadsDestination(postObj?.permalink) ||
+    extractThreadsDestination(postObj?.url) ||
+    '';
+  const iconDestination = extractThreadsDestination(candidate?.icon_destination);
+  const destinationLower = destination.toLowerCase();
+
+  const contextText = extractThreadsText(
+    candidate?.context ||
+      candidate?.header ||
+      candidate?.title ||
+      args?.context ||
+      args?.text ||
+      args?.rich_text ||
+      '',
+  ).toLowerCase();
 
   const explicitReplyText =
-    args?.reply_text ||
-    args?.extra?.reply_text ||
-    postObj?.caption?.text ||
-    (typeof postObj?.caption === 'string' ? postObj.caption : '') ||
-    candidate?.caption?.text ||
-    candidate?.reply_text ||
-    candidate?.text ||
+    extractThreadsText(args?.reply_text) ||
+    extractThreadsText(args?.extra?.reply_text) ||
+    extractThreadsText(postObj?.caption) ||
+    extractThreadsText(postObj?.text_post_app_info?.text_fragments) ||
+    extractThreadsText(postObj?.text_fragments) ||
+    extractThreadsText(postObj?.text) ||
+    extractThreadsText(candidate?.reply_text) ||
+    extractThreadsText(candidate?.caption) ||
+    extractThreadsText(candidate?.text_fragments) ||
+    extractThreadsText(candidate?.body_text) ||
+    extractThreadsText(candidate?.body) ||
+    extractThreadsText(candidate?.message) ||
+    extractThreadsText(candidate?.rich_text) ||
+    extractThreadsText(candidate?.display_text) ||
+    extractThreadsText(candidate?.text) ||
+    (!isActivityV2Story
+      ? extractThreadsText(candidate?.subtext) ||
+        extractThreadsText(candidate?.subtitle) ||
+        extractThreadsText(candidate?.snippet) ||
+        extractThreadsText(candidate?.preview_text)
+      : '') ||
     '';
-  const hasExplicitReplyField = Boolean(String(explicitReplyText || '').trim());
+  const hasExplicitReplyField = Boolean(explicitReplyText);
 
   const isNonReplyNotification =
-    /(^|_)(like|liked|follow|followed|repost|reposted|quote_like|friend_joined|suggested|welcome)(_|$)/i.test(
+    /(^|_)(like|liked|follow|followed|repost|reposted|quote_like|friend_joined|suggested|welcome|badge|poll_vote|milestone)(_|$)/i.test(
       notifName,
     ) && !notifName.includes('reply') && !notifName.includes('comment');
-  if (isNonReplyNotification) return null;
+  if (isNonReplyNotification) {
+    bumpRejectStat(opts, 'non_reply_type');
+    return null;
+  }
 
   const looksLikeNonReplyContext =
-    !hasExplicitReplyField &&
-    /(liked your|followed you|reposted your|赞了你的|关注了你|转发了你的)/i.test(contextText);
-  if (looksLikeNonReplyContext) return null;
+    /(liked your|followed you|started following|reposted your|赞了你的|关注了你|转发了你的)/i.test(
+      contextText || explicitReplyText.toLowerCase(),
+    ) && !/(replied|reply|回复了|评论了)/i.test(contextText || explicitReplyText.toLowerCase());
+  if (looksLikeNonReplyContext) {
+    bumpRejectStat(opts, 'non_reply_context');
+    return null;
+  }
 
   const looksLikeReply =
     hasExplicitReplyField ||
+    Boolean(opts.isRepliesFeed && opts.fromNotifications) ||
     notifName.includes('reply') ||
     notifName.includes('comment') ||
     notifName.includes('mention') ||
-    destination.includes('reply') ||
-    destination.includes('post') ||
+    notifName.includes('quote') ||
+    destinationLower.includes('reply') ||
+    destinationLower.includes('/post/') ||
+    destinationLower.includes('media_id=') ||
+    destinationLower.includes('post_id=') ||
     Boolean(postObj?.text_post_app_info?.is_reply) ||
     Boolean(postObj?.text_post_app_info?.reply_to_author);
-  if (!looksLikeReply) return null;
+  if (!looksLikeReply) {
+    bumpRejectStat(opts, 'not_reply_like');
+    return null;
+  }
+
+  const destIdMatch =
+    destination.match(/[?&](?:media_id|target_media_id|post_id|reply_id|comment_id|id)=([A-Za-z0-9_]{4,})/i) ||
+    destination.match(/\\/post\\/([A-Za-z0-9_-]{5,})/i);
 
   const id = normalizeThreadsMediaId(
     args?.media_id ||
       args?.target_media_id ||
       args?.comment_id ||
+      args?.reply_id ||
+      args?.post_id ||
       args?.extra?.media_id ||
       postObj?.pk ||
       postObj?.id ||
+      postObj?.strong_id__ ||
+      postObj?.media_id ||
+      logCtx?.target_media_id ||
+      logCtx?.media_id ||
+      logCtx?.reply_id ||
+      candidate?.media_id ||
+      candidate?.target_media_id ||
+      candidate?.reply_id ||
+      candidate?.post_id ||
+      (destIdMatch ? destIdMatch[1] : '') ||
+      candidate?.story_pk ||
+      candidate?.story_id ||
+      candidate?.notification_id ||
+      candidate?.ndid ||
       candidate?.pk ||
       candidate?.id ||
       '',
   );
-  if (!id || id.length < 4) return null;
+  if (!id || id.length < 4) {
+    bumpRejectStat(opts, 'no_id');
+    return null;
+  }
 
-  const userObj = postObj?.user || candidate?.user || args?.user || {};
+  const userObj =
+    pickFirstThreadsUser(candidate?.sender_users) ||
+    pickFirstThreadsUser(candidate?.aggregated_senders) ||
+    pickFirstThreadsUser(postObj?.user) ||
+    pickFirstThreadsUser(candidate?.actor) ||
+    pickFirstThreadsUser(candidate?.actors) ||
+    pickFirstThreadsUser(candidate?.profile) ||
+    pickFirstThreadsUser(candidate?.sender) ||
+    pickFirstThreadsUser(candidate?.author) ||
+    pickFirstThreadsUser(candidate?.from_user) ||
+    pickFirstThreadsUser(candidate?.profile_pic_user) ||
+    pickFirstThreadsUser(candidate?.user) ||
+    pickFirstThreadsUser(args?.user) ||
+    pickFirstThreadsUser(args?.actor) ||
+    pickFirstThreadsUser(args?.profile) ||
+    {};
+  const destUserMatch =
+    destination.match(/\\/@([^/?#]+)/) ||
+    iconDestination.match(/\\/@([^/?#]+)/) ||
+    iconDestination.match(/[?&]username=([A-Za-z0-9._]+)/i);
+  const titleText = extractThreadsText(candidate?.title).trim();
+  const titleLooksLikeHandle = /^@?[A-Za-z0-9._]{2,40}$/.test(titleText) ? titleText.replace(/^@/, '') : '';
+
   const authorUid = String(
-    args?.profile_id || userObj?.pk || userObj?.id || '',
+    args?.profile_id ||
+      userObj?.pk ||
+      userObj?.id ||
+      userObj?.strong_id__ ||
+      userObj?.fbid_v2 ||
+      userObj?.user_id ||
+      candidate?.profile_id ||
+      candidate?.actor_id ||
+      logCtx?.sender_id ||
+      '',
   ).trim();
   const authorHandle = String(
-    args?.profile_name || args?.username || userObj?.username || '',
+    args?.profile_name ||
+      args?.username ||
+      userObj?.username ||
+      userObj?.handle ||
+      candidate?.username ||
+      candidate?.actor_username ||
+      titleLooksLikeHandle ||
+      (destUserMatch ? destUserMatch[1] : '') ||
+      '',
   )
     .trim()
     .replace(/^@/, '');
 
-  if (selfUid && authorUid && authorUid === selfUid) return null;
+  if (selfUid && authorUid && authorUid === selfUid) {
+    bumpRejectStat(opts, 'self_author');
+    return null;
+  }
   if (selfUsername && authorHandle && authorHandle.toLowerCase() === selfUsername.toLowerCase()) {
+    bumpRejectStat(opts, 'self_author');
     return null;
   }
 
-  const createdMs = normalizeThreadsTsMs(
+  const rawTs =
     args?.timestamp ??
-      postObj?.taken_at ??
-      candidate?.taken_at ??
-      candidate?.timestamp ??
-      candidate?.created_at,
-    nowMs,
-  );
-  if (Number.isFinite(createdMs) && createdMs < cutoffMs) return null;
+    args?.created_at ??
+    args?.time_created ??
+    postObj?.taken_at ??
+    postObj?.created_at ??
+    postObj?.timestamp ??
+    candidate?.taken_at ??
+    candidate?.timestamp ??
+    candidate?.timestamp_ms ??
+    candidate?.created_at ??
+    candidate?.created_time ??
+    candidate?.creation_time ??
+    candidate?.time_created ??
+    candidate?.updated_at ??
+    candidate?.time;
+  const createdMs = normalizeThreadsTsMs(rawTs, nowMs);
+  if (Number.isFinite(createdMs) && createdMs < cutoffMs) {
+    bumpRejectStat(opts, 'too_old');
+    return null;
+  }
 
   const rawText =
     explicitReplyText ||
-    args?.text ||
-    args?.rich_text ||
+    extractThreadsText(args?.text) ||
+    extractThreadsText(args?.rich_text) ||
+    extractThreadsText(args?.body) ||
+    extractThreadsText(args?.subtext) ||
     '';
   const text = stripHtml(rawText);
-  if (!text) return null;
+  if (!text) {
+    bumpRejectStat(opts, 'no_text');
+    return null;
+  }
 
-  const authorName = authorHandle || userObj?.full_name || 'Threads 用户';
+  const authorName = authorHandle || userObj?.full_name || userObj?.name || 'Threads 用户';
 
   const targetId = String(
     args?.containing_thread_id ||
       args?.parent_media_id ||
       args?.root_post_id ||
       args?.extra?.containing_thread_id ||
+      candidate?.containing_thread_id ||
+      candidate?.parent_post_id ||
+      logCtx?.containing_thread_id ||
+      logCtx?.parent_media_id ||
+      logCtx?.root_media_id ||
       parentObj?.pk ||
       parentObj?.id ||
       postObj?.text_post_app_info?.direct_reply_to_id ||
@@ -1969,32 +2360,60 @@ function buildThreadsReplyItem(candidate, nowMs, cutoffMs, selfUid, selfUsername
       parentObj?.user?.username ||
       parentObj?.username ||
       postObj?.text_post_app_info?.reply_to_author?.username ||
+      selfUsername ||
       '',
   )
     .trim()
     .replace(/^@/, '');
-  const parentCode = String(args?.parent_code || parentObj?.code || '').trim();
-  const replyCode = String(args?.media_code || postObj?.code || candidate?.code || '').trim();
+  const parentCode = String(
+    args?.parent_code ||
+      parentObj?.code ||
+      logCtx?.parent_code ||
+      logCtx?.root_code ||
+      '',
+  ).trim();
+  const replyCode = String(
+    args?.media_code ||
+      postObj?.code ||
+      candidate?.code ||
+      logCtx?.media_code ||
+      logCtx?.code ||
+      (destination.match(/\\/post\\/([A-Za-z0-9_-]{5,})/i)?.[1] || ''),
+  ).trim();
+
+  const resolvedDestUrl = resolveThreadsWebUrl(destination, authorHandle);
+  const resolvedParentUrl = resolveThreadsWebUrl(parentObj?.permalink || parentObj?.url || '', parentHandle);
 
   const commentUrl = replyCode
     ? authorHandle
       ? \`https://www.threads.com/@\${encodeURIComponent(authorHandle)}/post/\${encodeURIComponent(replyCode)}\`
       : \`https://www.threads.com/t/\${encodeURIComponent(replyCode)}\`
-    : '';
+    : resolvedDestUrl;
+
+  const destPointsToSelfPost =
+    Boolean(resolvedDestUrl) &&
+    Boolean(selfUsername) &&
+    resolvedDestUrl.toLowerCase().includes(\`/@\${selfUsername.toLowerCase()}/post/\`) &&
+    resolvedDestUrl !== commentUrl;
 
   const postUrl = parentCode
     ? parentHandle
       ? \`https://www.threads.com/@\${encodeURIComponent(parentHandle)}/post/\${encodeURIComponent(parentCode)}\`
       : \`https://www.threads.com/t/\${encodeURIComponent(parentCode)}\`
-    : '';
+    : resolvedParentUrl || (destPointsToSelfPost ? resolvedDestUrl : '');
 
+  const subtitleExcerpt = extractThreadsText(candidate?.subtitle);
   const postExcerpt =
     stripHtml(
-      args?.parent_text ||
-        args?.context_text ||
-        args?.extra?.parent_text ||
-        parentObj?.caption?.text ||
-        parentObj?.text ||
+      extractThreadsText(args?.parent_text) ||
+        extractThreadsText(args?.context_text) ||
+        extractThreadsText(args?.extra?.parent_text) ||
+        extractThreadsText(candidate?.context_text) ||
+        extractThreadsText(candidate?.context) ||
+        (subtitleExcerpt && subtitleExcerpt !== text ? subtitleExcerpt : '') ||
+        extractThreadsText(parentObj?.caption) ||
+        extractThreadsText(parentObj?.text_post_app_info?.text_fragments) ||
+        extractThreadsText(parentObj?.text) ||
         '',
     ).slice(0, 140) || (targetId ? \`Threads 原帖 #\${targetId}\` : '（Threads 原帖）');
 
@@ -2013,52 +2432,85 @@ function buildThreadsReplyItem(candidate, nowMs, cutoffMs, selfUid, selfUsername
   };
 }
 
-function extractThreadsRepliesFromPayload(root, nowMs, cutoffMs, selfUid, selfUsername) {
+function extractThreadsRepliesFromPayload(root, nowMs, cutoffMs, selfUid, selfUsername, opts = {}) {
   const results = [];
   const seenIds = new Set();
   const visited = new WeakSet();
+  const SKIP_WALK_KEYS = new Set([
+    'rsrcMap',
+    'compMap',
+    'consistency',
+    'parent_post',
+    'root_post',
+    'original_post',
+    'context_post',
+    'reply_to_post',
+    'quoted_post',
+    'viewer',
+    'sender_users',
+    'aggregated_senders',
+    'image_list',
+    'logging_context',
+    'avatar_icon_override',
+    'avatar_image_override',
+  ]);
 
-  function tryPush(candidate) {
-    const built = buildThreadsReplyItem(candidate, nowMs, cutoffMs, selfUid, selfUsername);
-    if (!built || seenIds.has(built.id)) return;
+  function tryPush(candidate, fromNotifications) {
+    const built = buildThreadsReplyItem(candidate, nowMs, cutoffMs, selfUid, selfUsername, {
+      ...opts,
+      fromNotifications: Boolean(fromNotifications || opts.fromNotifications),
+    });
+    if (!built || seenIds.has(built.id)) return false;
     seenIds.add(built.id);
     results.push(built);
+    return true;
   }
 
-  function walk(node, depth) {
+  function walk(node, depth, inNotifs) {
     if (!node || typeof node !== 'object' || depth > 14) return;
     if (visited.has(node)) return;
     visited.add(node);
 
     if (Array.isArray(node)) {
-      for (const el of node) walk(el, depth + 1);
+      for (const el of node) walk(el, depth + 1, inNotifs);
       return;
     }
 
     // 1. Direct story/notification lists (REST or Relay)
-    for (const key of ['new_stories', 'old_stories', 'stories', 'items', 'replies', 'notifications']) {
+    for (const key of [
+      'new_stories',
+      'old_stories',
+      'stories',
+      'items',
+      'replies',
+      'notifications',
+      'nodes',
+      'feed_items',
+    ]) {
+      const nextNotifs = inNotifs || key === 'notifications' || key.includes('stories');
       if (Array.isArray(node[key])) {
         for (const item of node[key]) {
           if (item && typeof item === 'object') {
-            tryPush(item);
-            walk(item, depth + 1);
+            if (!tryPush(item, nextNotifs)) {
+              walk(item, depth + 1, nextNotifs);
+            }
           }
         }
       }
     }
 
-    // 2. Relay GraphQL edges -> node (e.g. xdt_text_app_activity_feed.edges)
+    // 2. Relay GraphQL edges -> node (e.g. notifications.edges, xdt_text_app_activity_feed.edges)
     if (Array.isArray(node.edges)) {
       for (const edge of node.edges) {
         const edgeNode = edge?.node;
         if (edgeNode && typeof edgeNode === 'object') {
-          tryPush(edgeNode);
+          if (tryPush(edgeNode, inNotifs)) continue;
           if (Array.isArray(edgeNode.thread_items)) {
             for (const ti of edgeNode.thread_items) {
-              if (ti && typeof ti === 'object') tryPush(ti);
+              if (ti && typeof ti === 'object') tryPush(ti, inNotifs);
             }
           }
-          walk(edgeNode, depth + 1);
+          walk(edgeNode, depth + 1, inNotifs);
         }
       }
     }
@@ -2067,21 +2519,34 @@ function extractThreadsRepliesFromPayload(root, nowMs, cutoffMs, selfUid, selfUs
     if (
       node.args ||
       node.story_data ||
+      node.notification_data ||
       node.reply_post ||
-      (node.caption && node.user && (node.pk || node.id))
+      node.inline_post ||
+      node.referenced_post ||
+      node.notification_post ||
+      node.ufi_media ||
+      ((node.caption || node.text_fragments) && node.user && (node.pk || node.id))
     ) {
-      tryPush(node);
+      if (tryPush(node, inNotifs)) return;
     }
 
     for (const [k, val] of Object.entries(node)) {
-      if (k === 'rsrcMap' || k === 'compMap' || k === 'consistency') continue;
+      if (SKIP_WALK_KEYS.has(k)) continue;
       if (val && typeof val === 'object') {
-        walk(val, depth + 1);
+        const nextNotifs =
+          inNotifs ||
+          k === 'notifications' ||
+          k === 'notification_groups' ||
+          k === 'stories_feed' ||
+          k === 'time_buckets' ||
+          k === 'sections' ||
+          k === 'buckets';
+        walk(val, depth + 1, nextNotifs);
       }
     }
   }
 
-  walk(root, 0);
+  walk(root, 0, Boolean(opts.fromNotifications));
   return results.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
@@ -2126,6 +2591,7 @@ async function fetchThreadsReceivedReplies(windowHours) {
   const nowMs = Date.now();
   const cutoffMs = nowMs - Math.max(1, windowHours) * 3600 * 1000;
   const attempts = [];
+  let ssrSucceeded = false;
 
   // 1) 主路径：读取 Threads Web SSR 活动页（/activity/replies 与 /activity），提取内嵌 RelayPrefetchedStreamCache 数据
   for (const path of ['/activity/replies', '/activity']) {
@@ -2154,25 +2620,36 @@ async function fetchThreadsReceivedReplies(windowHours) {
     }
 
     const parsedPage = parseThreadsHtmlPage(pageRes.html);
-    if (parsedPage.fbDtsg || parsedPage.lsd) {
+    const viewerPreloader = parsedPage.preloaders.find((p) => p.data && p.data.viewer && typeof p.data.viewer === 'object');
+    const preloaderViewerUser = viewerPreloader?.data?.viewer?.user || viewerPreloader?.data?.viewer || null;
+    const resolvedViewerUsername = String(
+      parsedPage.viewerUsername || preloaderViewerUser?.username || '',
+    ).trim();
+    const resolvedViewerPk = String(
+      parsedPage.viewerPk || preloaderViewerUser?.pk || preloaderViewerUser?.id || '',
+    ).trim();
+
+    if (parsedPage.fbDtsg || parsedPage.lsd || resolvedViewerUsername) {
       threadsRuntimeCache = {
         origin: primaryOrigin,
         fbDtsg: parsedPage.fbDtsg || threadsRuntimeCache.fbDtsg,
         lsd: parsedPage.lsd || threadsRuntimeCache.lsd,
         rev: parsedPage.rev || threadsRuntimeCache.rev,
-        viewerUsername: parsedPage.viewerUsername || threadsRuntimeCache.viewerUsername,
-        viewerPk: parsedPage.viewerPk || threadsRuntimeCache.viewerPk,
+        viewerUsername: resolvedViewerUsername || threadsRuntimeCache.viewerUsername,
+        viewerPk: resolvedViewerPk || threadsRuntimeCache.viewerPk,
         lastHtml: pageRes.html,
         fetchedAt: Date.now(),
       };
     }
 
-    const selfUid = session.selfUid || parsedPage.viewerPk || '';
-    const selfUsername = session.selfName || parsedPage.viewerUsername || '';
+    const selfUid = session.selfUid || resolvedViewerPk || '';
+    const selfUsername = session.selfName || resolvedViewerUsername || '';
     const preloaderNames = parsedPage.preloaders.map((p) => p.name);
     const dataTopKeys = parsedPage.preloaders.flatMap((p) =>
       p.data && typeof p.data === 'object' ? Object.keys(p.data) : [],
     );
+    const isRepliesFeed = path === '/activity/replies';
+    const rejectStats = {};
 
     let extracted = [];
     if (parsedPage.preloaders.length > 0) {
@@ -2182,6 +2659,7 @@ async function fetchThreadsReceivedReplies(windowHours) {
         cutoffMs,
         selfUid,
         selfUsername,
+        { isRepliesFeed, stats: rejectStats },
       );
     }
     if (extracted.length === 0 && parsedPage.jsonBlocks.length > 0) {
@@ -2191,23 +2669,66 @@ async function fetchThreadsReceivedReplies(windowHours) {
         cutoffMs,
         selfUid,
         selfUsername,
+        { isRepliesFeed, stats: rejectStats },
       );
     }
 
-    appendDebugLog('info', 'threads', 'threads.fetch_trace', {
+    const notifPreloader = parsedPage.preloaders.find((p) => p.data && p.data.notifications !== undefined);
+    const hideMenuModules = [];
+    const menuModRe = /"([A-Za-z0-9_.]*(?:Hide|OverflowMenu|ReplyMenu|PostMenu)[A-Za-z0-9_.]*)":\\{"r":/gi;
+    let modM;
+    while ((modM = menuModRe.exec(pageRes.html)) !== null && hideMenuModules.length < 12) {
+      if (!hideMenuModules.includes(modM[1])) hideMenuModules.push(modM[1]);
+    }
+
+    const notifEdges = notifPreloader?.data?.notifications?.edges;
+    const firstStoryNode = Array.isArray(notifEdges)
+      ? notifEdges
+          .map((e) => e?.node)
+          .find((n) => n && typeof n === 'object' && (n.pk || n.ufi_media || n.sender_users || n.body))
+      : null;
+
+    const tracePayload = {
       path,
       status: pageRes.status,
       htmlLength: pageRes.html.length,
       hasDtsg: Boolean(parsedPage.fbDtsg),
       hasLsd: Boolean(parsedPage.lsd),
+      hasViewerUsername: Boolean(selfUsername),
       jsonScriptCount: parsedPage.jsonScriptCount,
       preloaderNames: preloaderNames.slice(0, 10),
       dataTopKeys: Array.from(new Set(dataTopKeys)).slice(0, 15),
       extractedCount: extracted.length,
-    });
+      hideMenuModules,
+      matchedSampleMeta: extracted.slice(0, 3).map((item) => ({
+        hasAuthor: item.authorName !== 'Threads 用户',
+        hasAuthorUid: Boolean(item.authorUid),
+        hasCommentUrl: Boolean(item.commentUrl),
+        hasPostUrl: Boolean(item.postUrl),
+        hasTargetId: Boolean(item.targetId),
+        hasPostExcerpt: Boolean(item.postExcerpt && item.postExcerpt !== '（Threads 原帖）'),
+        idLen: item.id.length,
+        textLen: item.text.length,
+      })),
+    };
+    if (firstStoryNode) {
+      tracePayload.storyNodeShape = describeThreadsPayloadShape(firstStoryNode, 0, 3);
+    } else if (notifPreloader) {
+      tracePayload.notificationsShape = describeThreadsPayloadShape(notifPreloader.data.notifications, 0, 4);
+    }
+    if (Object.keys(rejectStats).length > 0) {
+      tracePayload.rejectSummary = rejectStats;
+    }
 
-    if (extracted.length > 0 || parsedPage.preloaders.length > 0 || parsedPage.fbDtsg) {
+    appendDebugLog('info', 'threads', 'threads.fetch_trace', tracePayload);
+
+    if (extracted.length > 0) {
       return extracted;
+    }
+
+    if (parsedPage.preloaders.length > 0 || parsedPage.fbDtsg) {
+      ssrSucceeded = true;
+      break;
     }
 
     attempts.push({
@@ -2218,7 +2739,7 @@ async function fetchThreadsReceivedReplies(windowHours) {
     });
   }
 
-  // 2) 备选路径：尝试 Threads /api/v1/news/inbox/（兼容部分账号的 REST 通知流）
+  // 2) 备选路径：尝试 Threads /api/v1/news/inbox/（当 SSR 提取为 0 或未命中时作为兜底）
   const csrftoken = await ensureThreadsCsrfToken(session);
   const restUrl = \`\${primaryOrigin}/api/v1/news/inbox/?mark_as_seen=false\`;
   try {
@@ -2258,6 +2779,10 @@ async function fetchThreadsReceivedReplies(windowHours) {
       path: '/api/v1/news/inbox/',
       error: err instanceof Error ? err.message : String(err),
     });
+  }
+
+  if (ssrSucceeded) {
+    return [];
   }
 
   appendDebugLog('warn', 'threads', 'threads.fetch_failed', { attempts });
@@ -3184,9 +3709,35 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
     const queueMap = new Map(state.queue.map((item) => [queueKey(item.platform, item.id), item]));
     const newlyAdded = [];
 
+    function isMalformedLegacyThreadsItem(item) {
+      return Boolean(
+        item &&
+          item.platform === 'threads' &&
+          item.authorName === 'Threads 用户' &&
+          !item.commentUrl &&
+          !item.postUrl,
+      );
+    }
+
     for (const c of fetchedAll) {
       const key = queueKey(c.platform, c.id);
-      if (!queueMap.has(key)) {
+      const existing = queueMap.get(key);
+      if (!existing) {
+        // 如果之前写入过同时间戳的旧版残缺 Threads 条目（authorName=Threads 用户且无链接），用修复后的条目替换它
+        if (c.platform === 'threads' && (c.authorName !== 'Threads 用户' || c.commentUrl)) {
+          const cTs = Date.parse(c.createdAt || '');
+          if (Number.isFinite(cTs)) {
+            for (const [oldKey, oldItem] of queueMap.entries()) {
+              if (
+                isMalformedLegacyThreadsItem(oldItem) &&
+                Math.abs(Date.parse(oldItem.createdAt || '') - cTs) <= 2000
+              ) {
+                queueMap.delete(oldKey);
+                break;
+              }
+            }
+          }
+        }
         const autoSelf = isSelfAccount(c, settings, state.selfAccounts);
         const queuedItem = {
           ...c,
@@ -3197,6 +3748,21 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
           seenSet.add(key);
         } else if (!seenSet.has(key)) {
           newlyAdded.push(queuedItem);
+        }
+      } else if (
+        isMalformedLegacyThreadsItem(existing) &&
+        (c.authorName !== 'Threads 用户' || c.commentUrl || c.text !== existing.text)
+      ) {
+        const autoSelf = isSelfAccount(c, settings, state.selfAccounts);
+        const upgradedItem = {
+          ...c,
+          status: autoSelf ? 'whitelisted' : 'pending',
+        };
+        queueMap.set(key, upgradedItem);
+        if (autoSelf) {
+          seenSet.add(key);
+        } else {
+          newlyAdded.push(upgradedItem);
         }
       }
     }
@@ -7538,7 +8104,7 @@ switchPage(PAGE_TITLE_KEYS[initialHash] ? initialHash : 'queue');
 refreshState(true);
 `;
 
-  const readmeMd = `# 喷子杀手 / Troller Breaker Chrome Extension (v1.1.0 · BYOK)
+  const readmeMd = `# 喷子杀手 / Troller Breaker Chrome Extension (v1.1.1 · BYOK)
 
 > 不是为了“审查”，而是为了维护讨论，拒绝阴阳怪气。  
 > Built to protect real discussions—not to censor different opinions.
@@ -7571,7 +8137,7 @@ refreshState(true);
     {
       path: 'manifest.json',
       language: 'json',
-      description: 'Chrome Manifest V3 插件清单（v1.1.0，支持微博 / X / 即刻 / Threads、多 AI 模型与中英文界面）',
+      description: 'Chrome Manifest V3 插件清单（v1.1.1，支持微博 / X / 即刻 / Threads、多 AI 模型与中英文界面）',
       content: manifestJson,
     },
     {
@@ -7632,7 +8198,7 @@ refreshState(true);
     {
       path: 'README.md',
       language: 'markdown',
-      description: 'v1.1.0 中英文安装与使用说明',
+      description: 'v1.1.1 中英文安装与使用说明',
       content: readmeMd,
     },
   ];

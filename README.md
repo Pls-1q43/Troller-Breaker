@@ -1,7 +1,7 @@
 <div align="center">
   <img src="public/icons/icon128.png" alt="喷子杀手 Troller Breaker Logo" width="88" height="88" />
   <h1>喷子杀手 · Troller Breaker</h1>
-  <p><strong>微博自动删评 · X 原生隐藏回复 · 即刻折叠免打扰 · Threads 对所有人隐藏 — 面向创作者的开源 AI 评论区守护 Chrome 插件（v1.1.0 · 严格 BYOK）</strong></p>
+  <p><strong>微博自动删评 · X 原生隐藏回复 · 即刻折叠免打扰 · Threads 对所有人隐藏 — 面向创作者的开源 AI 评论区守护 Chrome 插件（v1.1.1 · 严格 BYOK）</strong></p>
   <p><em>AI-powered comment moderator for Weibo, X (Twitter), Jike, and Threads — built to protect real discussions, not to censor different opinions.</em></p>
   <p>
     <a href="#简体中文">简体中文</a> ·
