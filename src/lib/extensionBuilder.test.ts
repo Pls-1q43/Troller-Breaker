@@ -453,6 +453,7 @@ function bootBackgroundSandbox(
     onFetchStart?: (url: string) => void;
     onSleepStart?: (ms: number) => void;
     onStorageGet?: (keys: string[], bytesRead: number) => void;
+    onStorageSet?: (patch: Record<string, unknown>) => void;
   } = {},
 ) {
   const i18nJs = files.find((f) => f.path === 'i18n.js')!.content;
@@ -463,6 +464,9 @@ function bootBackgroundSandbox(
   let installedListener: ((details: { reason: string }) => unknown) | null = null;
   let startupListener: (() => unknown) | null = null;
   let alarmListener: ((alarm: { name: string }) => unknown) | null = null;
+  const storageChangedListeners: Array<
+    (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void
+  > = [];
   const alarmsStore = new Map<string, { name: string; periodInMinutes?: number; delayInMinutes?: number }>();
   const alarmHistory: Array<{ action: 'clear' | 'create'; name: string; info?: Record<string, unknown> }> = [];
   const createdTabs: Array<{ url?: string }> = [];
@@ -491,15 +495,35 @@ function bootBackgroundSandbox(
           return out;
         },
         set: async (patch: Record<string, unknown>) => {
+          opts.onStorageSet?.(structuredClone(patch));
+          const changes: Record<string, { oldValue?: unknown; newValue?: unknown }> = {};
           for (const [k, v] of Object.entries(patch)) {
+            const oldValue = k in store ? structuredClone(store[k]) : undefined;
             store[k] = structuredClone(v);
+            changes[k] = { oldValue, newValue: structuredClone(store[k]) };
+          }
+          for (const listener of storageChangedListeners) {
+            listener(changes, 'local');
           }
         },
         remove: async (keys: string | string[]) => {
           const list = Array.isArray(keys) ? keys : [keys];
+          const changes: Record<string, { oldValue?: unknown; newValue?: unknown }> = {};
           for (const k of list) {
+            const oldValue = k in store ? structuredClone(store[k]) : undefined;
             delete store[k];
+            changes[k] = { oldValue, newValue: undefined };
           }
+          for (const listener of storageChangedListeners) {
+            listener(changes, 'local');
+          }
+        },
+      },
+      onChanged: {
+        addListener: (
+          fn: (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void,
+        ) => {
+          storageChangedListeners.push(fn);
         },
       },
       ...(opts.enableSessionStorage
@@ -713,6 +737,15 @@ function bootBackgroundSandbox(
     await alarmListener!({ name });
   };
 
+  const triggerStorageChanged = (
+    changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,
+    areaName = 'local',
+  ) => {
+    for (const listener of storageChangedListeners) {
+      listener(changes, areaName);
+    }
+  };
+
   return {
     sendMessage,
     store,
@@ -724,6 +757,7 @@ function bootBackgroundSandbox(
     triggerInstalled,
     triggerStartup,
     triggerAlarm,
+    triggerStorageChanged,
     getMetrics: () => ({ tabSendMessageCalls, fetchCalls }),
   };
 }
@@ -4029,12 +4063,15 @@ test('debugLogCount tracking avoids debugLogs reads in GET_STATE and includeTrol
   assert.equal(secondReadKeys.includes('debugLogCount'), true);
   assert.equal(secondReadKeys.includes('offenderHistory'), false);
 
-  // Enable debugMode and verify APPEND_DEBUG_LOG updates debugLogCount.
+  // Enable debugMode and verify APPEND_DEBUG_LOG + GET_STATE flush updates debugLogCount.
   await sendMessage({ type: 'UPDATE_SETTINGS', settings: { debugMode: true } });
   await sendMessage({ type: 'APPEND_DEBUG_LOG', level: 'info', source: 'ui', event: 'ui.test_entry' });
+  const afterAppendRes = await sendMessage({ type: 'GET_STATE', includeTrolls: false });
+  assert.equal(afterAppendRes.ok, true);
   assert.equal(typeof store.debugLogCount, 'number');
   assert.equal(store.debugLogCount, (store.debugLogs as unknown[]).length);
   assert.ok((store.debugLogCount as number) >= 43);
+  assert.equal(afterAppendRes.debugLogCount, store.debugLogCount);
 
   // CLEAR_DEBUG_LOGS resets debugLogCount to 0.
   await sendMessage({ type: 'CLEAR_DEBUG_LOGS' });
@@ -4056,7 +4093,7 @@ test('debugLogCount tracking avoids debugLogs reads in GET_STATE and includeTrol
   assert.equal(trollReadKeys.includes('debugLogs'), false);
 });
 
-test('popup.js memoizes applyDomI18n and updates debugLogCount in logPopupDebugDirectly', async () => {
+test('popup.js memoizes applyDomI18n and routes normal debug logs through APPEND_DEBUG_LOG', async () => {
   const files = buildExtensionFiles();
   const i18nJs = files.find((f) => f.path === 'i18n.js')!.content;
   const popupHtml = files.find((f) => f.path === 'popup.html')!.content;
@@ -4089,7 +4126,9 @@ test('popup.js memoizes applyDomI18n and updates debugLogCount in logPopupDebugD
   }
 
   let applyDomCalls = 0;
-  let popupMsgCount = 0;
+  let popupStateMsgCount = 0;
+  const routedDebugEvents: string[] = [];
+  let directDebugLogsWrites = 0;
   const popupCtx: Record<string, unknown> = {
     console,
     setTimeout,
@@ -4118,15 +4157,16 @@ test('popup.js memoizes applyDomI18n and updates debugLogCount in logPopupDebugD
             return out;
           },
           set: async (patch: Record<string, unknown>) => {
+            if ('debugLogs' in patch) directDebugLogsWrites += 1;
             for (const [k, v] of Object.entries(patch)) store[k] = structuredClone(v);
           },
         },
       },
       runtime: {
         getURL: (p: string) => `chrome-extension://test/${p}`,
-        sendMessage: async (msg: { type: string }) => {
-          popupMsgCount += 1;
+        sendMessage: async (msg: { type: string; event?: string }) => {
           if (msg.type === 'GET_POPUP_STATE') {
+            popupStateMsgCount += 1;
             return {
               ok: true,
               settings: store.settings,
@@ -4136,6 +4176,9 @@ test('popup.js memoizes applyDomI18n and updates debugLogCount in logPopupDebugD
               lastCheckAt: null,
               lastError: null,
             };
+          }
+          if (msg.type === 'APPEND_DEBUG_LOG' && msg.event) {
+            routedDebugEvents.push(msg.event);
           }
           return { ok: true };
         },
@@ -4158,11 +4201,12 @@ test('popup.js memoizes applyDomI18n and updates debugLogCount in logPopupDebugD
   vm.runInContext(popupJs, ctx, { filename: 'popup.js' });
   await new Promise((r) => setTimeout(r, 30));
 
-  assert.equal(popupMsgCount, 1);
+  assert.equal(popupStateMsgCount, 1);
   // Boot ran applyDomI18n once; cache render + GET_POPUP_STATE sync had unchanged locale => 0 extra passes.
   assert.equal(applyDomCalls, 1, `Expected 1 applyDomI18n call on unchanged locale, got ${applyDomCalls}`);
-  assert.equal(typeof store.debugLogCount, 'number');
-  assert.equal(store.debugLogCount, (store.debugLogs as unknown[]).length);
+  assert.equal(directDebugLogsWrites, 0, 'popup.js must not directly overwrite debugLogs');
+  assert.ok(routedDebugEvents.includes('popup.boot'), 'popup.boot must route through APPEND_DEBUG_LOG');
+  assert.ok(routedDebugEvents.includes('popup.open'), 'popup.open must route through APPEND_DEBUG_LOG');
 
   // Changing language triggers applyDomI18n once more.
   (ctx.renderStatePayload as (p: Record<string, unknown>) => void)({
@@ -5092,8 +5136,8 @@ test('collectThreadsCookies executes exactly 6 chrome.cookies.getAll calls and p
   assert.equal(sessionCom.csrftoken, 'com_csrf_token');
   assert.equal(sessionCom.selfUid, '888002');
 
-  // Wait for debugLogWriteChain and verify detectedKeys is logged
-  await (vm.runInContext('debugLogWriteChain', sandbox) as Promise<void>);
+  // Flush buffered debug logs and verify detectedKeys is logged
+  await (vm.runInContext('flushDebugLogs()', sandbox) as Promise<void>);
   const debugLogs = (store.debugLogs as Array<{ event: string; detail?: { detectedKeys?: string[] } }>) || [];
   const checkLog = debugLogs.find((l) => l.event === 'threads.session_check');
   assert.ok(checkLog, 'threads.session_check debug log must be recorded');
@@ -5754,4 +5798,372 @@ test('missing Weibo XSRF and missing Threads CSRF trigger refresh once on item 1
     'All 3 Threads hide requests must reuse the refreshed CSRF token',
   );
 });
+
+test('benchmark: 500 appendDebugLog calls with debugMode: false execute zero sanitizeDebugValue passes and zero chrome.storage.local calls', async () => {
+  const files = buildExtensionFiles();
+  let storageGetCalls = 0;
+  let storageSetCalls = 0;
+  const { sandbox, store } = bootBackgroundSandbox(files, {
+    onStorageGet: () => {
+      storageGetCalls += 1;
+    },
+    onStorageSet: () => {
+      storageSetCalls += 1;
+    },
+  });
+
+  // Settle initial sw.wakeup cold-start check with debugMode disabled
+  store.settings = { debugMode: false };
+  await new Promise((r) => setTimeout(r, 20));
+  vm.runInContext('debugModeCached = false;', sandbox);
+
+  let sanitizeCalls = 0;
+  const origSanitize = sandbox.sanitizeDebugValue as (v: unknown, d?: number) => unknown;
+  sandbox.sanitizeDebugValue = (v: unknown, d?: number) => {
+    sanitizeCalls += 1;
+    return origSanitize(v, d);
+  };
+
+  storageGetCalls = 0;
+  storageSetCalls = 0;
+
+  const appendDebugLog = sandbox.appendDebugLog as (
+    level: string,
+    source: string,
+    event: string,
+    detail?: unknown,
+    durationMs?: number | null,
+  ) => Promise<void>;
+
+  const payload = {
+    nested: { a: { b: { c: 'Bearer secretToken1234567890' } } },
+    apiKey: 'secret-api-key',
+    items: Array.from({ length: 20 }, (_, i) => ({ id: i, text: `item-${i}` })),
+  };
+
+  const startedAt = performance.now();
+  for (let i = 0; i < 500; i += 1) {
+    await appendDebugLog('info', 'poll', `poll.evt_${i}`, payload, i);
+  }
+  const elapsedMs = performance.now() - startedAt;
+
+  assert.equal(sanitizeCalls, 0, 'Zero sanitizeDebugValue calls must occur when debugMode is false');
+  assert.equal(storageGetCalls, 0, 'Zero chrome.storage.local.get calls must occur when debugMode is false');
+  assert.equal(storageSetCalls, 0, 'Zero chrome.storage.local.set calls must occur when debugMode is false');
+  assert.equal(elapsedMs < 500, true, `500 disabled appendDebugLog calls should be near-instant, took ${elapsedMs.toFixed(2)}ms`);
+});
+
+test('cold-start appendDebugLog checks isDebugEnabled before sanitizing and chrome.storage.onChanged keeps debugModeCached current', async () => {
+  const files = buildExtensionFiles();
+  const { sandbox, store, triggerStorageChanged } = bootBackgroundSandbox(files);
+  await new Promise((r) => setTimeout(r, 20));
+
+  let sanitizeCalls = 0;
+  const origSanitize = sandbox.sanitizeDebugValue as (v: unknown, d?: number) => unknown;
+  sandbox.sanitizeDebugValue = (v: unknown, d?: number) => {
+    sanitizeCalls += 1;
+    return origSanitize(v, d);
+  };
+
+  // Cold start with debugMode: false in storage
+  store.settings = { debugMode: false };
+  vm.runInContext('debugModeCached = null; debugModeInitPromise = null;', sandbox);
+  const appendDebugLog = sandbox.appendDebugLog as (
+    level: string,
+    source: string,
+    event: string,
+    detail?: unknown,
+  ) => Promise<void>;
+  await appendDebugLog('info', 'lifecycle', 'cold.off', { secret: 'should-not-sanitize' });
+  assert.equal(sanitizeCalls, 0, 'Cold-start with debugMode: false must not call sanitizeDebugValue');
+  assert.equal(vm.runInContext('debugModeCached', sandbox), false);
+
+  // External storage update via chrome.storage.onChanged enables debugModeCached
+  store.settings = { debugMode: true };
+  triggerStorageChanged({ settings: { oldValue: { debugMode: false }, newValue: { debugMode: true } } }, 'local');
+  assert.equal(vm.runInContext('debugModeCached', sandbox), true);
+
+  // Cold start with debugMode: true in storage sanitizes only after isDebugEnabled resolves true
+  vm.runInContext('debugModeCached = null; debugModeInitPromise = null;', sandbox);
+  await appendDebugLog('info', 'lifecycle', 'cold.on', { apiKey: 'top-secret' });
+  assert.ok(sanitizeCalls > 0, 'Cold-start with debugMode: true must sanitize after checking isDebugEnabled');
+  await (vm.runInContext('flushDebugLogs()', sandbox) as Promise<void>);
+  const logs = store.debugLogs as Array<{ event: string; detail?: { apiKey?: string } }>;
+  const coldOn = logs.find((e) => e.event === 'cold.on');
+  assert.ok(coldOn, 'cold.on entry must be persisted after flush');
+  assert.equal(coldOn!.detail?.apiKey, '[REDACTED]');
+
+  // Disabling via storage.onChanged updates debugModeCached back to false
+  triggerStorageChanged({ settings: { oldValue: { debugMode: true }, newValue: { debugMode: false } } }, 'local');
+  assert.equal(vm.runInContext('debugModeCached', sandbox), false);
+});
+
+test('benchmark: 50 rapid appendDebugLog calls with debugMode: true perform at most 3 chrome.storage.local.set calls and preserve newest-first order', async () => {
+  const files = buildExtensionFiles();
+  let debugLogsSetCalls = 0;
+  const { sandbox, store } = bootBackgroundSandbox(files, {
+    onStorageSet: (patch) => {
+      if ('debugLogs' in patch) debugLogsSetCalls += 1;
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  store.settings = { debugMode: true };
+  store.debugLogs = [];
+  store.debugLogCount = 0;
+  vm.runInContext('debugModeCached = true; debugLogBuffer = []; clearDebugLogFlushTimer();', sandbox);
+  debugLogsSetCalls = 0;
+
+  const appendDebugLog = sandbox.appendDebugLog as (
+    level: string,
+    source: string,
+    event: string,
+    detail?: unknown,
+  ) => Promise<void>;
+
+  for (let i = 1; i <= 50; i += 1) {
+    appendDebugLog('info', 'poll', `burst.evt_${i}`, { seq: i });
+  }
+  await (vm.runInContext('flushDebugLogs()', sandbox) as Promise<void>);
+
+  assert.ok(
+    debugLogsSetCalls >= 1 && debugLogsSetCalls <= 3,
+    `Expected at most 3 chrome.storage.local.set calls for 50 rapid events, got ${debugLogsSetCalls}`,
+  );
+  const saved = store.debugLogs as Array<{ event: string; detail?: { seq?: number } }>;
+  assert.equal(saved.length, 50, 'All 50 entries must be preserved');
+  assert.equal(store.debugLogCount, 50);
+  // Newest-first order: burst.evt_50 down to burst.evt_1
+  assert.equal(saved[0].event, 'burst.evt_50');
+  assert.equal(saved[0].detail?.seq, 50);
+  assert.equal(saved[49].event, 'burst.evt_1');
+  assert.equal(saved[49].detail?.seq, 1);
+  for (let idx = 0; idx < 50; idx += 1) {
+    assert.equal(saved[idx].detail?.seq, 50 - idx, `Entry at index ${idx} out of newest-first order`);
+  }
+});
+
+test('EXPORT_DEBUG_LOGS after a burst of background + popup logs returns every redacted entry and CLEAR_DEBUG_LOGS empties debugLogs and popupFallbackDebugLogs', async () => {
+  const files = buildExtensionFiles();
+  const { sendMessage, sandbox, store } = bootBackgroundSandbox(files);
+  await new Promise((r) => setTimeout(r, 20));
+
+  const secretKey = 'AI' + 'zaSyBurstRedactionTestKey12345';
+  await sendMessage({ type: 'UPDATE_SETTINGS', settings: { debugMode: true } });
+
+  const appendDebugLog = sandbox.appendDebugLog as (
+    level: string,
+    source: string,
+    event: string,
+    detail?: unknown,
+  ) => Promise<void>;
+
+  // Burst of background logs (buffered in memory, < 20 so debounce timer is pending)
+  for (let i = 1; i <= 5; i += 1) {
+    appendDebugLog('info', 'poll', `bg.burst_${i}`, {
+      seq: i,
+      apiKey: secretKey,
+      note: `token Bearer secretBearerValue9876543210 ${secretKey}`,
+    });
+  }
+  // Concurrent popup logs routed via APPEND_DEBUG_LOG
+  for (let i = 1; i <= 3; i += 1) {
+    await sendMessage({
+      type: 'APPEND_DEBUG_LOG',
+      level: 'info',
+      source: 'popup',
+      event: `popup.burst_${i}`,
+      detail: { seq: i, authorization: 'Bearer popupSecretToken999999999' },
+    });
+  }
+
+  // Trigger EXPORT_DEBUG_LOGS immediately without waiting for debounce timer
+  const exported = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  assert.equal(exported.ok, true);
+  const report = exported.report as {
+    schemaVersion: number;
+    storageStats: { debugLogCount: number };
+    entries: Array<{ event: string; source: string }>;
+  };
+  assert.equal(report.schemaVersion, 1);
+  assert.equal(report.storageStats.debugLogCount, report.entries.length);
+  assert.equal(exported.count, report.entries.length);
+
+  const events = new Set(report.entries.map((e) => e.event));
+  for (let i = 1; i <= 5; i += 1) {
+    assert.ok(events.has(`bg.burst_${i}`), `Missing bg.burst_${i} in exported report`);
+  }
+  for (let i = 1; i <= 3; i += 1) {
+    assert.ok(events.has(`popup.burst_${i}`), `Missing popup.burst_${i} in exported report`);
+  }
+
+  const serialized = JSON.stringify(report);
+  assert.equal(serialized.includes(secretKey), false, 'Exported report must redact Google API key');
+  assert.equal(serialized.includes('secretBearerValue9876543210'), false, 'Exported report must redact Bearer token');
+  assert.equal(serialized.includes('popupSecretToken999999999'), false, 'Exported report must redact popup authorization');
+
+  // Seed buffered entries + pending flush timer + popupFallbackDebugLogs, then CLEAR_DEBUG_LOGS
+  appendDebugLog('warn', 'poll', 'bg.buffered_before_clear', { k: 'v' });
+  store.popupFallbackDebugLogs = [
+    { ts: new Date().toISOString(), level: 'warn', source: 'popup', event: 'popup.bg_timeout', detail: { error: 'TIMEOUT' } },
+  ];
+  assert.ok((vm.runInContext('debugLogBuffer.length', sandbox) as number) > 0);
+  assert.notEqual(vm.runInContext('debugLogFlushTimer', sandbox), null);
+
+  const clearRes = await sendMessage({ type: 'CLEAR_DEBUG_LOGS' });
+  assert.equal(clearRes.ok, true);
+  assert.deepEqual(store.debugLogs, []);
+  assert.equal(store.debugLogCount, 0);
+  assert.deepEqual(store.popupFallbackDebugLogs, []);
+  assert.equal(vm.runInContext('debugLogBuffer.length', sandbox), 0);
+  assert.equal(vm.runInContext('debugLogFlushTimer', sandbox), null);
+
+  // Wait past the 500ms debounce window to confirm no stale timer writes anything back
+  await new Promise((r) => setTimeout(r, 550));
+  assert.deepEqual(store.debugLogs, []);
+  assert.deepEqual(store.popupFallbackDebugLogs, []);
+});
+
+test('popup logging during background timeout records redacted entries in popupFallbackDebugLogs (capped at 50) without overwriting concurrent debugLogs writes, and next export merges them', async () => {
+  const files = buildExtensionFiles();
+  const i18nJs = files.find((f) => f.path === 'i18n.js')!.content;
+  const popupHtml = files.find((f) => f.path === 'popup.html')!.content;
+  const popupJs = files.find((f) => f.path === 'popup.js')!.content;
+
+  // Shared storage backing both background.js and popup.js
+  const { sendMessage, sandbox, store } = bootBackgroundSandbox(files);
+  await new Promise((r) => setTimeout(r, 20));
+
+  const secretKey = 'AI' + 'zaSyPopupFallbackSecretKey777';
+  await sendMessage({ type: 'UPDATE_SETTINGS', settings: { debugMode: true } });
+
+  // Background writes concurrent entries to debugLogs
+  const appendDebugLog = sandbox.appendDebugLog as (
+    level: string,
+    source: string,
+    event: string,
+    detail?: unknown,
+  ) => Promise<void>;
+  appendDebugLog('info', 'poll', 'bg.concurrent_write', { ok: true });
+  await (vm.runInContext('flushDebugLogs()', sandbox) as Promise<void>);
+  const bgLogsBeforePopup = structuredClone(store.debugLogs) as Array<{ event: string }>;
+  assert.ok(bgLogsBeforePopup.some((e) => e.event === 'bg.concurrent_write'));
+
+  // Boot popup.js with simulated background failure/timeout
+  const makeEl = (id = '') => ({
+    id,
+    checked: false,
+    disabled: false,
+    hidden: false,
+    textContent: '',
+    innerHTML: '',
+    className: '',
+    dataset: {} as Record<string, string>,
+    addEventListener: () => {},
+    appendChild: () => {},
+  });
+  const elements = new Map<string, ReturnType<typeof makeEl>>();
+  for (const m of popupHtml.matchAll(/id="([^"]+)"/g)) {
+    elements.set(m[1], makeEl(m[1]));
+  }
+
+  let popupWroteDebugLogsKey = false;
+  const popupCtx: Record<string, unknown> = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    Promise,
+    requestAnimationFrame: (cb: () => void) => cb(),
+    navigator: { language: 'en-US' },
+    window: { addEventListener: () => {} },
+    document: {
+      title: '',
+      documentElement: { lang: 'zh-CN' },
+      getElementById: (id: string) => elements.get(id) || makeEl(id),
+      querySelectorAll: () => [],
+      createElement: () => makeEl(),
+      createTextNode: (t: string) => ({ textContent: t }),
+    },
+    chrome: {
+      i18n: { getUILanguage: () => 'en-US' },
+      storage: {
+        local: {
+          get: async (keys: string[]) => {
+            const out: Record<string, unknown> = {};
+            for (const k of keys) if (k in store) out[k] = structuredClone(store[k]);
+            return out;
+          },
+          set: async (patch: Record<string, unknown>) => {
+            if ('debugLogs' in patch) popupWroteDebugLogsKey = true;
+            for (const [k, v] of Object.entries(patch)) store[k] = structuredClone(v);
+          },
+        },
+      },
+      runtime: {
+        getURL: (p: string) => `chrome-extension://test/${p}`,
+        sendMessage: async () => {
+          throw new Error('TIMEOUT');
+        },
+      },
+      tabs: { create: () => {} },
+    },
+  };
+  popupCtx.globalThis = popupCtx;
+  const ctx = vm.createContext(popupCtx);
+  vm.runInContext(i18nJs, ctx, { filename: 'i18n.js' });
+  vm.runInContext(popupJs, ctx, { filename: 'popup.js' });
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Verify popup.bg_timeout was recorded in popupFallbackDebugLogs without touching debugLogs
+  assert.equal(popupWroteDebugLogsKey, false, 'popup.js must never overwrite debugLogs during background timeout');
+  const logPopupDebugDirectly = ctx.logPopupDebugDirectly as (
+    level: string,
+    event: string,
+    detail?: unknown,
+    durationMs?: number | null,
+  ) => Promise<void>;
+
+  // Also test redaction + 50-entry cap on popupFallbackDebugLogs
+  await logPopupDebugDirectly('warn', 'popup.bg_timeout', {
+    apiKey: secretKey,
+    error: `Failed with ${secretKey} Bearer secretPopupFallback123456`,
+  });
+  for (let i = 0; i < 55; i += 1) {
+    await logPopupDebugDirectly('warn', 'popup.bg_fail', { idx: i });
+  }
+  const fallbackLogs = store.popupFallbackDebugLogs as Array<{ event: string; detail?: Record<string, unknown> }>;
+  assert.equal(fallbackLogs.length, 50, 'popupFallbackDebugLogs must be capped at 50 entries');
+  assert.equal(JSON.stringify(fallbackLogs).includes(secretKey), false, 'Fallback entries must be redacted before storage');
+  assert.equal(
+    JSON.stringify(fallbackLogs).includes('secretPopupFallback123456'),
+    false,
+    'Fallback entries must redact Bearer tokens before storage',
+  );
+
+  // Add one fresh popup.bg_timeout entry with a secret to verify it merges into EXPORT_DEBUG_LOGS
+  await logPopupDebugDirectly('warn', 'popup.bg_timeout', {
+    marker: 'timeout_merge_check',
+    apiKey: secretKey,
+  });
+
+  // Concurrent background debugLogs remained intact before merge
+  assert.deepEqual(store.debugLogs, bgLogsBeforePopup);
+
+  // Next EXPORT_DEBUG_LOGS merges popupFallbackDebugLogs into debugLogs and clears popupFallbackDebugLogs
+  const exported = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  assert.equal(exported.ok, true);
+  const report = exported.report as {
+    storageStats: { debugLogCount: number };
+    entries: Array<{ event: string; detail?: { marker?: string; apiKey?: string } }>;
+  };
+  assert.equal(report.storageStats.debugLogCount, report.entries.length);
+  assert.ok(report.entries.some((e) => e.event === 'bg.concurrent_write'), 'Concurrent background entry must not be lost');
+  const mergedTimeout = report.entries.find((e) => e.detail?.marker === 'timeout_merge_check');
+  assert.ok(mergedTimeout, 'Fallback popup.bg_timeout entry must appear in next EXPORT_DEBUG_LOGS');
+  assert.equal(mergedTimeout!.detail?.apiKey, '[REDACTED]');
+  assert.deepEqual(store.popupFallbackDebugLogs, [], 'popupFallbackDebugLogs must be cleared after merge');
+});
+
 
