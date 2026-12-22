@@ -434,7 +434,7 @@ function bootBackgroundSandbox(
   opts: {
     fetchHandler?: (
       url: string,
-      init?: { method?: string; headers?: Record<string, string>; body?: string },
+      init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
     ) => Promise<{
       ok: boolean;
       status: number;
@@ -575,7 +575,10 @@ function bootBackgroundSandbox(
     setTimeout,
     clearTimeout,
     console,
-    fetch: async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+    fetch: async (
+      url: string,
+      init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
+    ) => {
       fetchCalls += 1;
       if (opts.fetchHandler) return opts.fetchHandler(url, init);
       return { ok: false, status: 500, json: async () => ({}), text: async () => '' };
@@ -610,6 +613,7 @@ function bootBackgroundSandbox(
   return {
     sendMessage,
     store,
+    sandbox,
     createdTabs,
     dnrRulesAdded,
     alarmHistory,
@@ -2476,4 +2480,665 @@ test('generateShieldIconPng emits valid PNG signatures for 16, 48, and 128px ico
     assert.equal(buf.readUInt32BE(16), size);
     assert.equal(buf.readUInt32BE(20), size);
   }
+});
+
+test('pullAndMaybeScan and SCAN_ALL_PENDING enforce bounded AI_SCAN_CONCURRENCY=4 worker pool and beat sequential latency', async () => {
+  const files = buildExtensionFiles();
+  const nowIso = new Date().toISOString();
+  const mockWeiboComments = Array.from({ length: 15 }, (_, idx) => ({
+    idstr: `wb_pool_${idx + 1}`,
+    text_raw: `并发测试评论 #${idx + 1}`,
+    created_at: nowIso,
+    user: { idstr: `u_pool_${idx + 1}`, screen_name: `PoolUser_${idx + 1}` },
+    status: { idstr: 'post_pool_1', mblogid: 'MPool1', text_raw: '原博正文' },
+  }));
+
+  const aiLatencyMs = 45;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let totalAiCalls = 0;
+
+  const { sendMessage, store } = bootBackgroundSandbox(files, {
+    fetchHandler: async (url) => {
+      if (url.includes('weibo.com/ajax/message/cmt')) {
+        return { ok: true, status: 200, json: async () => ({ ok: 1, data: { comments: mockWeiboComments } }) };
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        inFlight += 1;
+        totalAiCalls += 1;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        await new Promise((r) => setTimeout(r, aiLatencyMs));
+        inFlight -= 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.15, confidence: 0.92 },
+              unfriendly_category: { choice: 'friendly', confidence: 0.9, probabilities: { friendly: 0.9 } },
+              hostility_level: { score: 0.2, confidence: 0.9, probabilities: { '0': 0.9 } },
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      enabled: true,
+      apiKey: 'test-pool-gemini-key',
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: 'test-pool-gemini-key',
+          },
+          openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', apiKey: '' },
+          jev: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', apiKey: '' },
+        },
+      },
+      platforms: {
+        weibo: { enabled: true, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
+      },
+    },
+  });
+
+  // 1) pullAndMaybeScan with 15 comments
+  const pollStart = Date.now();
+  const pollRes = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: true });
+  const pollElapsedMs = Date.now() - pollStart;
+
+  assert.equal(pollRes.ok, true);
+  assert.equal(pollRes.scannedCount, 15);
+  assert.equal(totalAiCalls, 15);
+  assert.ok(maxInFlight >= 2, `Expected concurrent AI calls in pullAndMaybeScan, got maxInFlight=${maxInFlight}`);
+  assert.ok(maxInFlight <= 4, `pullAndMaybeScan must not exceed AI_SCAN_CONCURRENCY=4, got ${maxInFlight}`);
+  assert.ok(
+    pollElapsedMs < 15 * aiLatencyMs * 0.6,
+    `Expected pullAndMaybeScan (${pollElapsedMs}ms) to be significantly faster than sequential baseline (${15 * aiLatencyMs}ms)`,
+  );
+
+  // 2) SCAN_ALL_PENDING with 20 pending comments
+  inFlight = 0;
+  maxInFlight = 0;
+  totalAiCalls = 0;
+  store.logs = [];
+  store.queue = Array.from({ length: 20 }, (_, idx) => ({
+    id: `pending_scan_${idx + 1}`,
+    platform: 'weibo',
+    authorName: `PendingUser_${idx + 1}`,
+    authorUid: `pu_${idx + 1}`,
+    text: `待扫描评论 #${idx + 1}`,
+    postExcerpt: '原博',
+    createdAt: nowIso,
+    status: 'pending',
+  }));
+
+  const scanStart = Date.now();
+  const scanRes = await sendMessage({ type: 'SCAN_ALL_PENDING', platform: 'all' });
+  const scanElapsedMs = Date.now() - scanStart;
+
+  assert.equal(scanRes.ok, true);
+  assert.equal(scanRes.processed, 20);
+  assert.equal(totalAiCalls, 20);
+  assert.ok(maxInFlight >= 2, `Expected concurrent AI calls in SCAN_ALL_PENDING, got maxInFlight=${maxInFlight}`);
+  assert.ok(maxInFlight <= 4, `SCAN_ALL_PENDING must not exceed AI_SCAN_CONCURRENCY=4, got ${maxInFlight}`);
+  assert.ok(
+    scanElapsedMs < 20 * aiLatencyMs * 0.6,
+    `Expected SCAN_ALL_PENDING (${scanElapsedMs}ms) to be significantly faster than sequential baseline (${20 * aiLatencyMs}ms)`,
+  );
+  assert.equal((store.logs as Array<{ id: string }>).length, 20, 'All 20 scanned items must be logged without loss');
+});
+
+test('concurrent evaluateAndApplySingle preserves all state.logs and state.offenderHistory entries without lost updates', async () => {
+  const files = buildExtensionFiles();
+  const delays = [50, 10, 40, 15, 35, 5, 45, 20, 30, 12, 25, 8];
+  let callIndex = 0;
+
+  const { sendMessage, sandbox } = bootBackgroundSandbox(files, {
+    fetchHandler: async (url) => {
+      if (url.includes('generativelanguage.googleapis.com')) {
+        const delay = delays[callIndex % delays.length];
+        callIndex += 1;
+        await new Promise((r) => setTimeout(r, delay));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.93, confidence: 0.95 },
+              unfriendly_category: { choice: 'insult', confidence: 0.94, probabilities: { insult: 0.94 } },
+              hostility_level: { score: 3, confidence: 0.95, probabilities: { '3': 0.95 } },
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      enabled: true,
+      apiKey: 'test-concurrent-state-key',
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: 'test-concurrent-state-key',
+          },
+          openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', apiKey: '' },
+          jev: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', apiKey: '' },
+        },
+      },
+      platforms: {
+        weibo: { enabled: true, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
+      },
+    },
+  });
+
+  const getStateFn = sandbox.getState as () => Promise<{
+    settings: Record<string, unknown>;
+    stats: { scanned: number; flagged: number; kept: number; deleted: number; hidden: number; collapsed: number };
+    logs: Array<{ id: string; action: string }>;
+    offenderHistory: Array<{ id: string; status: string }>;
+    jikeAccessToken: string;
+    jikeRefreshToken: string;
+    selfAccounts: Record<string, unknown>;
+  }>;
+  const evaluateFn = sandbox.evaluateAndApplySingle as (
+    item: Record<string, unknown>,
+    state: Record<string, unknown>,
+  ) => Promise<unknown>;
+
+  const state = await getStateFn();
+  state.logs = [];
+  state.offenderHistory = [];
+  const nowIso = new Date().toISOString();
+  const items = Array.from({ length: 12 }, (_, idx) => ({
+    id: `concurrent_item_${idx + 1}`,
+    platform: 'weibo',
+    authorName: `Troll_${idx + 1}`,
+    authorUid: `uid_troll_${idx + 1}`,
+    text: `恶意评论 #${idx + 1}`,
+    postExcerpt: '原帖',
+    createdAt: nowIso,
+    status: 'pending',
+  }));
+
+  await Promise.all(items.map((item) => evaluateFn(item, state)));
+
+  assert.equal(state.logs.length, 12, 'All 12 concurrent evaluations must be recorded in state.logs');
+  assert.equal(
+    new Set(state.logs.map((entry) => entry.id)).size,
+    12,
+    'state.logs must contain all 12 unique item IDs with zero lost updates',
+  );
+  assert.equal(
+    state.offenderHistory.length,
+    12,
+    'All 12 concurrent malicious hits must be recorded in state.offenderHistory',
+  );
+  assert.equal(
+    new Set(state.offenderHistory.map((entry) => entry.id)).size,
+    12,
+    'state.offenderHistory must contain all 12 unique item IDs with zero lost updates',
+  );
+  assert.equal(state.stats.scanned, 12);
+  assert.equal(state.stats.flagged, 12);
+});
+
+test('ENFORCE_COMMENTS_BATCH runs independent platforms concurrently while keeping same-platform items serialized within each 10-item chunk', async () => {
+  const files = buildExtensionFiles();
+  const perCallDelayMs = 60;
+  let globalInFlight = 0;
+  let maxGlobalInFlight = 0;
+  const perPlatformInFlight: Record<string, number> = { weibo: 0, x: 0, jike: 0, threads: 0 };
+  const maxPerPlatformInFlight: Record<string, number> = { weibo: 0, x: 0, jike: 0, threads: 0 };
+
+  const trackPlatformCall = async (platform: 'weibo' | 'x' | 'jike' | 'threads') => {
+    globalInFlight += 1;
+    if (globalInFlight > maxGlobalInFlight) maxGlobalInFlight = globalInFlight;
+    perPlatformInFlight[platform] += 1;
+    if (perPlatformInFlight[platform] > maxPerPlatformInFlight[platform]) {
+      maxPerPlatformInFlight[platform] = perPlatformInFlight[platform];
+    }
+    await new Promise((r) => setTimeout(r, perCallDelayMs));
+    perPlatformInFlight[platform] -= 1;
+    globalInFlight -= 1;
+  };
+
+  const { sendMessage, store } = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      if (query.domain === 'weibo.com' && query.name === 'SUB') {
+        return [{ name: 'SUB', value: 'weibo_sub_mock_value_12345', domain: '.weibo.com' }];
+      }
+      if (query.domain === 'weibo.com' && query.name === 'XSRF-TOKEN') {
+        return [{ name: 'XSRF-TOKEN', value: 'weibo_xsrf_mock_value', domain: 'weibo.com' }];
+      }
+      if (query.domain === 'x.com' && query.name === 'auth_token') {
+        return [{ name: 'auth_token', value: 'x_auth_token_mock_123456', domain: '.x.com' }];
+      }
+      if (query.domain === 'x.com' && query.name === 'ct0') {
+        return [{ name: 'ct0', value: 'x_ct0_csrf_mock_123456', domain: '.x.com' }];
+      }
+      const isThreads =
+        (typeof query.url === 'string' && query.url.includes('threads.com')) ||
+        query.domain === 'threads.com' ||
+        query.domain === 'threads.net';
+      if (isThreads) {
+        const all = [
+          { name: 'sessionid', value: 'threads_session_mock_123456', domain: '.threads.com' },
+          { name: 'csrftoken', value: 'threads_csrf_mock_123456', domain: '.threads.com' },
+          { name: 'ds_user_id', value: '99887766', domain: '.threads.com' },
+        ];
+        return query.name ? all.filter((c) => c.name === query.name) : all;
+      }
+      return [];
+    },
+    fetchHandler: async (url) => {
+      if (url.includes('weibo.com/ajax/statuses/destroyComment')) {
+        await trackPlatformCall('weibo');
+        return { ok: true, status: 200, json: async () => ({ ok: 1 }) };
+      }
+      if (url.includes('x.com/i/api/graphql') && url.includes('ModerateTweet')) {
+        await trackPlatformCall('x');
+        return { ok: true, status: 200, json: async () => ({ data: { moderate_tweet: {} } }) };
+      }
+      if (url.includes('api.ruguoapp.com/1.0/comments/hide')) {
+        await trackPlatformCall('jike');
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      if (url.includes('api.ruguoapp.com/1.0/notifications/stop')) {
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      if (url.includes('threads.com/api/graphql')) {
+        await trackPlatformCall('threads');
+        return { ok: true, status: 200, json: async () => ({ data: { xdt_text_app_hide_reply: { success: true } } }) };
+      }
+      if (url.includes('threads.com/activity/replies')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () => '<html>"DTSGInitialData",[],{"token":"dtsg_tok"},"LSD",[],{"token":"lsd_tok"}</html>',
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  store.jikeAccessToken = 'jike_mock_token';
+  store.threadsHideMutationCache = {
+    opName: 'BarcelonaHideReplyMutation',
+    docId: '98765432109876543',
+    argNames: ['mediaID'],
+    discoveredAt: Date.now(),
+  };
+
+  const nowIso = new Date().toISOString();
+  const queueItems = [
+    { id: 'wb_1', platform: 'weibo', authorName: 'W1', text: 'w1', createdAt: nowIso, status: 'dry_run_flagged' },
+    { id: 'x_1', platform: 'x', authorName: 'X1', text: 'x1', createdAt: nowIso, status: 'dry_run_flagged' },
+    { id: 'jk_1', platform: 'jike', authorName: 'J1', text: 'j1', targetType: 'ORIGINAL_POST', createdAt: nowIso, status: 'dry_run_flagged' },
+    { id: 'th_1', platform: 'threads', authorName: 'T1', text: 't1', createdAt: nowIso, status: 'dry_run_flagged' },
+    { id: 'wb_2', platform: 'weibo', authorName: 'W2', text: 'w2', createdAt: nowIso, status: 'dry_run_flagged' },
+    { id: 'x_2', platform: 'x', authorName: 'X2', text: 'x2', createdAt: nowIso, status: 'dry_run_flagged' },
+    { id: 'jk_2', platform: 'jike', authorName: 'J2', text: 'j2', targetType: 'ORIGINAL_POST', createdAt: nowIso, status: 'dry_run_flagged' },
+    { id: 'th_2', platform: 'threads', authorName: 'T2', text: 't2', createdAt: nowIso, status: 'dry_run_flagged' },
+    { id: 'wb_3', platform: 'weibo', authorName: 'W3', text: 'w3', createdAt: nowIso, status: 'dry_run_flagged' },
+    { id: 'x_3', platform: 'x', authorName: 'X3', text: 'x3', createdAt: nowIso, status: 'dry_run_flagged' },
+  ];
+  store.queue = queueItems;
+  store.logs = [];
+  store.offenderHistory = [];
+
+  const startedAt = Date.now();
+  const res = await sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: queueItems.map((it) => ({ platform: it.platform, id: it.id })),
+  });
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(res.ok, true);
+  assert.equal(res.deletedCount, 3);
+  assert.equal(res.hiddenCount, 5);
+  assert.equal(res.collapsedCount, 2);
+  assert.equal((res.errors as unknown[]).length, 0);
+
+  assert.ok(
+    maxGlobalInFlight >= 2,
+    `Expected independent platforms to enforce concurrently, got maxGlobalInFlight=${maxGlobalInFlight}`,
+  );
+  for (const plat of ['weibo', 'x', 'jike', 'threads'] as const) {
+    assert.equal(
+      maxPerPlatformInFlight[plat],
+      1,
+      `Same-platform enforcement for ${plat} must remain strictly serialized (got ${maxPerPlatformInFlight[plat]})`,
+    );
+  }
+  assert.ok(
+    elapsedMs < 10 * perCallDelayMs * 0.75,
+    `Expected parallel platform lanes (${elapsedMs}ms) to beat sequential 10-item chunk (${10 * perCallDelayMs}ms)`,
+  );
+  assert.equal((store.logs as Array<unknown>).length, 10);
+  assert.equal((store.offenderHistory as Array<unknown>).length, 10);
+});
+
+test('discoverThreadsHideMutation deduplicates concurrent cache-miss calls, times out hung chunks, and aborts remaining fetches on first match', async () => {
+  const files = buildExtensionFiles();
+  const fetchedCounts = new Map<string, number>();
+  let chunk1Aborted = false;
+  let hungAborts = 0;
+
+  const matchingJs = `__d("BarcelonaHideReplyMutation_threadsRelayOperation",[],(function(a,b,c,d,e,f){f.exports="1122334455667788"}),null);__d("BarcelonaHideReplyMutation.threads.graphql",[],(function(){var e={argumentDefinitions:[{kind:"LocalArgument",name:"mediaID"}]};}));`;
+
+  const makeAbortError = () => {
+    const err = new Error('The operation was aborted');
+    err.name = 'AbortError';
+    return err;
+  };
+
+  const { sandbox, store } = bootBackgroundSandbox(files, {
+    fetchHandler: async (url, init) => {
+      fetchedCounts.set(url, (fetchedCounts.get(url) || 0) + 1);
+      if (url.includes('chunk1.js') || url.includes('hung_')) {
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            if (url.includes('chunk1.js')) chunk1Aborted = true;
+            if (url.includes('hung_')) hungAborts += 1;
+            reject(makeAbortError());
+          };
+          if (init?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          init?.signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      if (url.includes('chunk2.js')) {
+        await new Promise((r) => setTimeout(r, 60));
+        return { ok: true, status: 200, json: async () => ({}), text: async () => '/* no mutation here */' };
+      }
+      if (url.includes('chunk3.js')) {
+        await new Promise((r) => setTimeout(r, 20));
+        return { ok: true, status: 200, json: async () => ({}), text: async () => matchingJs };
+      }
+      await new Promise((r) => setTimeout(r, 60));
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '/* later chunk */' };
+    },
+  });
+
+  const discoverFn = sandbox.discoverThreadsHideMutation as (
+    origin: string,
+    htmlSource: string,
+    options?: { chunkTimeoutMs?: number },
+  ) => Promise<{ opName: string; docId: string; argNames: string[] } | null>;
+
+  // Scenario A: single-flight dedup + abort hung sibling + skip unstarted later chunks
+  const htmlWith6Chunks = `
+    "BarcelonaPostOverflowMenuLoggedInContent.react":{"r":["k1","k2","k3","k4","k5","k6"]}
+    "k1":{"type":"js","src":"https://static.cdninstagram.com/chunk1.js"}
+    "k2":{"type":"js","src":"https://static.cdninstagram.com/chunk2.js"}
+    "k3":{"type":"js","src":"https://static.cdninstagram.com/chunk3.js"}
+    "k4":{"type":"js","src":"https://static.cdninstagram.com/chunk4.js"}
+    "k5":{"type":"js","src":"https://static.cdninstagram.com/chunk5.js"}
+    "k6":{"type":"js","src":"https://static.cdninstagram.com/chunk6.js"}
+  `;
+
+  const [resA, resB] = await Promise.all([
+    discoverFn('https://www.threads.com', htmlWith6Chunks, { chunkTimeoutMs: 250 }),
+    discoverFn('https://www.threads.com', htmlWith6Chunks, { chunkTimeoutMs: 250 }),
+  ]);
+
+  assert.ok(resA && resB);
+  assert.equal(resA.docId, '1122334455667788');
+  assert.equal(resB.docId, '1122334455667788');
+  assert.equal(
+    fetchedCounts.get('https://static.cdninstagram.com/chunk3.js'),
+    1,
+    'Concurrent cache-miss calls must be deduplicated via single-flight promise',
+  );
+  assert.equal(chunk1Aborted, true, 'In-flight hung chunk1.js must be aborted when chunk3.js matches');
+  assert.equal(
+    fetchedCounts.has('https://static.cdninstagram.com/chunk5.js'),
+    false,
+    'Unstarted chunk5.js must not be fetched after Hide mutation is found',
+  );
+  assert.equal(
+    fetchedCounts.has('https://static.cdninstagram.com/chunk6.js'),
+    false,
+    'Unstarted chunk6.js must not be fetched after Hide mutation is found',
+  );
+
+  // Scenario B: hung chunk fetches terminate within chunkTimeoutMs instead of stalling forever
+  delete store.threadsHideMutationCache;
+  const htmlWithHungChunks = `
+    "BarcelonaPostOverflowMenuLoggedInContent.react":{"r":["h1","h2"]}
+    "h1":{"type":"js","src":"https://static.cdninstagram.com/hung_1.js"}
+    "h2":{"type":"js","src":"https://static.cdninstagram.com/hung_2.js"}
+  `;
+  const hungStart = Date.now();
+  const missRes = await discoverFn('https://www.threads.com', htmlWithHungChunks, { chunkTimeoutMs: 70 });
+  const hungElapsedMs = Date.now() - hungStart;
+
+  assert.equal(missRes, null);
+  assert.equal(hungAborts, 2, 'Both hung chunk fetches must be aborted by timeout');
+  assert.ok(hungElapsedMs < 500, `Hung discovery should time out quickly, took ${hungElapsedMs}ms`);
+});
+
+test('runChunkedBatchEnforce in options.js skips per-chunk refreshState and refreshes once in finally', () => {
+  const files = buildExtensionFiles();
+  const optionsJs = files.find((f) => f.path === 'options.js')!.content;
+  const startIdx = optionsJs.indexOf('async function runChunkedBatchEnforce(items)');
+  assert.ok(startIdx >= 0, 'runChunkedBatchEnforce must exist in options.js');
+  const endIdx = optionsJs.indexOf("document.getElementById('friendlyModalCancelBtn')", startIdx);
+  assert.ok(endIdx > startIdx);
+  const fnBody = optionsJs.slice(startIdx, endIdx);
+
+  const refreshCalls = fnBody.match(/await\s+refreshState\s*\(/g) || [];
+  assert.equal(
+    refreshCalls.length,
+    1,
+    `Expected exactly 1 await refreshState() call (in finally), found ${refreshCalls.length}`,
+  );
+  const finallyIdx = fnBody.indexOf('finally');
+  const refreshIdx = fnBody.indexOf('await refreshState(');
+  assert.ok(finallyIdx > 0 && refreshIdx > finallyIdx, 'The single refreshState() call must be inside finally');
+  assert.ok(fnBody.includes('selectedKeys.delete(itemKey(it))'), 'Per-chunk selection cleanup must remain intact');
+  assert.ok(fnBody.includes('BATCH_CLEAN_DELAY_MS'), 'Inter-chunk BATCH_CLEAN_DELAY_MS must remain intact');
+});
+
+test('timing benchmark: 15-comment poll and 20-comment multi-platform enforcement stay well below sequential baselines', async () => {
+  const files = buildExtensionFiles();
+  const nowIso = new Date().toISOString();
+
+  // Benchmark 1: 15-comment automatic poll (50ms mocked AI latency => 750ms sequential baseline vs ~200ms bounded pool)
+  const pollPerItemMs = 50;
+  const pollSequentialBaselineMs = 15 * pollPerItemMs;
+  const pollComments = Array.from({ length: 15 }, (_, idx) => ({
+    idstr: `bench_poll_${idx + 1}`,
+    text_raw: `基准测试评论 #${idx + 1}`,
+    created_at: nowIso,
+    user: { idstr: `bu_${idx + 1}`, screen_name: `BenchUser_${idx + 1}` },
+    status: { idstr: 'bench_post', mblogid: 'MBench', text_raw: '原博' },
+  }));
+
+  const pollEnv = bootBackgroundSandbox(files, {
+    fetchHandler: async (url) => {
+      if (url.includes('weibo.com/ajax/message/cmt')) {
+        return { ok: true, status: 200, json: async () => ({ ok: 1, data: { comments: pollComments } }) };
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        await new Promise((r) => setTimeout(r, pollPerItemMs));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.1, confidence: 0.9 },
+              unfriendly_category: { choice: 'friendly', confidence: 0.9, probabilities: { friendly: 0.9 } },
+              hostility_level: { score: 0, confidence: 0.9, probabilities: { '0': 0.9 } },
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  await pollEnv.sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      enabled: true,
+      apiKey: 'bench-key',
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: 'bench-key',
+          },
+          openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', apiKey: '' },
+          jev: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', apiKey: '' },
+        },
+      },
+      platforms: {
+        weibo: { enabled: true, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
+      },
+    },
+  });
+
+  const pollStart = Date.now();
+  const pollRes = await pollEnv.sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: true });
+  const pollWallMs = Date.now() - pollStart;
+  assert.equal(pollRes.scannedCount, 15);
+  assert.ok(
+    pollWallMs < pollSequentialBaselineMs * 0.55,
+    `15-comment poll regression: ${pollWallMs}ms vs sequential baseline ${pollSequentialBaselineMs}ms`,
+  );
+
+  // Benchmark 2: 20-comment multi-platform enforcement (2 chunks of 10 + 3000ms BATCH_CLEAN_DELAY_MS; 120ms/item => 5400ms sequential vs ~3720ms parallel)
+  const enforcePerItemMs = 120;
+  const enforceSequentialBaselineMs = 20 * enforcePerItemMs + 3000;
+  const enforceEnv = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      if (query.domain === 'weibo.com' && query.name === 'SUB') {
+        return [{ name: 'SUB', value: 'weibo_sub_mock_value_12345', domain: '.weibo.com' }];
+      }
+      if (query.domain === 'weibo.com' && query.name === 'XSRF-TOKEN') {
+        return [{ name: 'XSRF-TOKEN', value: 'weibo_xsrf_mock_value', domain: 'weibo.com' }];
+      }
+      if (query.domain === 'x.com' && query.name === 'auth_token') {
+        return [{ name: 'auth_token', value: 'x_auth_token_mock_123456', domain: '.x.com' }];
+      }
+      if (query.domain === 'x.com' && query.name === 'ct0') {
+        return [{ name: 'ct0', value: 'x_ct0_csrf_mock_123456', domain: '.x.com' }];
+      }
+      const isThreads =
+        (typeof query.url === 'string' && query.url.includes('threads.com')) ||
+        query.domain === 'threads.com' ||
+        query.domain === 'threads.net';
+      if (isThreads) {
+        const all = [
+          { name: 'sessionid', value: 'threads_session_mock_123456', domain: '.threads.com' },
+          { name: 'csrftoken', value: 'threads_csrf_mock_123456', domain: '.threads.com' },
+          { name: 'ds_user_id', value: '99887766', domain: '.threads.com' },
+        ];
+        return query.name ? all.filter((c) => c.name === query.name) : all;
+      }
+      return [];
+    },
+    fetchHandler: async (url) => {
+      if (url.includes('weibo.com/ajax/statuses/destroyComment')) {
+        await new Promise((r) => setTimeout(r, enforcePerItemMs));
+        return { ok: true, status: 200, json: async () => ({ ok: 1 }) };
+      }
+      if (url.includes('x.com/i/api/graphql') && url.includes('ModerateTweet')) {
+        await new Promise((r) => setTimeout(r, enforcePerItemMs));
+        return { ok: true, status: 200, json: async () => ({ data: { moderate_tweet: {} } }) };
+      }
+      if (url.includes('api.ruguoapp.com/1.0/comments/hide')) {
+        await new Promise((r) => setTimeout(r, enforcePerItemMs));
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      if (url.includes('api.ruguoapp.com/1.0/notifications/stop')) {
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      if (url.includes('threads.com/api/graphql')) {
+        await new Promise((r) => setTimeout(r, enforcePerItemMs));
+        return { ok: true, status: 200, json: async () => ({ data: { xdt_text_app_hide_reply: { success: true } } }) };
+      }
+      if (url.includes('threads.com/activity/replies')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () => '<html>"DTSGInitialData",[],{"token":"dtsg_tok"},"LSD",[],{"token":"lsd_tok"}</html>',
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  enforceEnv.store.jikeAccessToken = 'jike_bench_tok';
+  enforceEnv.store.threadsHideMutationCache = {
+    opName: 'BarcelonaHideReplyMutation',
+    docId: '98765432109876543',
+    argNames: ['mediaID'],
+    discoveredAt: Date.now(),
+  };
+
+  const platforms = ['weibo', 'x', 'jike', 'threads'] as const;
+  const batchQueue = Array.from({ length: 20 }, (_, idx) => {
+    const platform = platforms[idx % platforms.length];
+    return {
+      id: `bench_enf_${platform}_${idx + 1}`,
+      platform,
+      authorName: `User_${idx + 1}`,
+      text: `batch item #${idx + 1}`,
+      targetType: 'ORIGINAL_POST',
+      createdAt: nowIso,
+      status: 'dry_run_flagged',
+    };
+  });
+  enforceEnv.store.queue = batchQueue;
+
+  const enforceStart = Date.now();
+  const enforceRes = await enforceEnv.sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: batchQueue.map((it) => ({ platform: it.platform, id: it.id })),
+  });
+  const enforceWallMs = Date.now() - enforceStart;
+
+  assert.equal(enforceRes.ok, true);
+  assert.equal(enforceRes.deletedCount, 5);
+  assert.equal(enforceRes.hiddenCount, 10);
+  assert.equal(enforceRes.collapsedCount, 5);
+  assert.ok(
+    enforceWallMs >= 2900,
+    `Expected BATCH_CLEAN_DELAY_MS=3000 between 10-item chunks, got ${enforceWallMs}ms`,
+  );
+  assert.ok(
+    enforceWallMs < enforceSequentialBaselineMs - 700,
+    `20-comment multi-platform enforcement regression: ${enforceWallMs}ms vs sequential baseline ${enforceSequentialBaselineMs}ms`,
+  );
 });
