@@ -451,6 +451,9 @@ function bootBackgroundSandbox(
   const store: Record<string, unknown> = {};
   let messageListener: MessageListener | null = null;
   let installedListener: ((details: { reason: string }) => unknown) | null = null;
+  let alarmListener: ((alarm: { name: string }) => unknown) | null = null;
+  const alarmsStore = new Map<string, { name: string; periodInMinutes?: number; delayInMinutes?: number }>();
+  const alarmHistory: Array<{ action: 'clear' | 'create'; name: string; info?: Record<string, unknown> }> = [];
   const createdTabs: Array<{ url?: string }> = [];
   const dnrRulesAdded: Array<{
     id: number;
@@ -516,9 +519,20 @@ function bootBackgroundSandbox(
       update: async () => ({}),
     },
     alarms: {
-      clear: async () => true,
-      create: () => {},
-      onAlarm: { addListener: () => {} },
+      get: async (name: string) => alarmsStore.get(name) || null,
+      clear: async (name: string) => {
+        alarmHistory.push({ action: 'clear', name });
+        return alarmsStore.delete(name);
+      },
+      create: (name: string, info: { periodInMinutes?: number; delayInMinutes?: number }) => {
+        alarmHistory.push({ action: 'create', name, info });
+        alarmsStore.set(name, { name, ...info });
+      },
+      onAlarm: {
+        addListener: (fn: (alarm: { name: string }) => unknown) => {
+          alarmListener = fn;
+        },
+      },
     },
     notifications: {
       create: () => {},
@@ -588,12 +602,19 @@ function bootBackgroundSandbox(
     await installedListener!(details);
   };
 
+  const triggerAlarm = async (name = 'MULTI_PLATFORM_GUARD_POLL') => {
+    assert.ok(alarmListener, 'background.js must register chrome.alarms.onAlarm listener');
+    await alarmListener!({ name });
+  };
+
   return {
     sendMessage,
     store,
     createdTabs,
     dnrRulesAdded,
+    alarmHistory,
     triggerInstalled,
+    triggerAlarm,
     getMetrics: () => ({ tabSendMessageCalls, fetchCalls }),
   };
 }
@@ -1853,6 +1874,597 @@ test('Threads ActivityFeedV2 story node uses body/ufi_media (not subtitle origin
   assert.equal(shapeJson.includes('评论者的真实回复'), false, 'storyNodeShape must never leak reply text');
   assert.equal(shapeJson.includes('commenter_bob'), false, 'storyNodeShape must never leak usernames');
   assert.ok(shapeJson.includes('url(https://www.threads.com/@*/post/*)'), 'destination should be masked to URL pattern');
+});
+
+test('auto-scan processes previously queued pending comments across alarms and RUN_NOW even when newCount is 0, and preserves alarm countdown on unrelated edits', async () => {
+  const files = buildExtensionFiles();
+  const nowIso = new Date().toISOString();
+  const mockWeiboComments = Array.from({ length: 23 }, (_, idx) => ({
+    idstr: `wb_pending_${idx + 1}`,
+    text_raw: `测试评论内容 #${idx + 1}`,
+    created_at: nowIso,
+    user: { idstr: `u_${idx + 1}`, screen_name: `Commenter_${idx + 1}` },
+    status: { idstr: 'post_root_1', mblogid: 'MRoot1', text_raw: '博主原博正文' },
+  }));
+
+  let geminiCalls = 0;
+  const { sendMessage, store, alarmHistory, triggerAlarm } = bootBackgroundSandbox(files, {
+    fetchHandler: async (url) => {
+      if (url.includes('weibo.com/ajax/message/cmt')) {
+        return { ok: true, status: 200, json: async () => ({ ok: 1, data: { comments: mockWeiboComments } }) };
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        geminiCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.12, confidence: 0.92 },
+              unfriendly_category: {
+                choice: 'friendly',
+                confidence: 0.9,
+                probabilities: { friendly: 0.9, nitpicking: 0.1 },
+              },
+              hostility_level: {
+                score: 0.1,
+                confidence: 0.9,
+                probabilities: { '0': 0.9, '1': 0.1 },
+              },
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  // Enable only Weibo + Gemini key + debugMode
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      enabled: true,
+      debugMode: true,
+      pollIntervalMinutes: 5,
+      apiKey: 'test-local-gemini-key',
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: 'test-local-gemini-key',
+          },
+          openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', apiKey: '' },
+          jev: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', apiKey: '' },
+        },
+      },
+      platforms: {
+        weibo: { enabled: true, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
+      },
+    },
+  });
+
+  // Unrelated setting edit (same pollIntervalMinutes) must NOT clear/reset the existing alarm
+  const alarmCountBefore = alarmHistory.length;
+  await sendMessage({ type: 'UPDATE_SETTINGS', settings: { language: 'zh' } });
+  assert.equal(alarmHistory.length, alarmCountBefore, 'Unrelated settings edit must not reset existing alarm');
+
+  // Step 1: Pull comments with autoScan: false (reproduces user debug log: 23 pending items, seenIds=0)
+  const pullRes = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: false });
+  assert.equal(pullRes.ok, true);
+  assert.equal(pullRes.pulledCount, 23);
+  assert.equal(pullRes.scannedCount, 0);
+  assert.equal(geminiCalls, 0);
+  assert.equal((store.queue as Array<{ status: string }>).filter((q) => q.status === 'pending').length, 23);
+
+  // Step 2: Scheduled alarm fires while platform returns the EXACT same 23 comments (newCount = 0)
+  await triggerAlarm();
+  // Wait for async alarm handler to finish
+  for (let i = 0; i < 40; i += 1) {
+    const q = (store.queue as Array<{ status: string }>) || [];
+    if (q.filter((item) => item.status === 'kept').length >= 20) break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  const afterAlarm1 = store.queue as Array<{ status: string }>;
+  assert.equal(
+    afterAlarm1.filter((q) => q.status === 'kept').length,
+    20,
+    'Alarm auto-scan must scan up to 20 previously pending queue items even when newCount is 0',
+  );
+  assert.equal(afterAlarm1.filter((q) => q.status === 'pending').length, 3);
+  assert.equal((store.stats as { scanned: number }).scanned, 20);
+
+  // Step 3: RUN_NOW picks up the remaining 3 pending comments (never stranded!)
+  const runNowRes = await sendMessage({ type: 'RUN_NOW' });
+  assert.equal(runNowRes.ok, true);
+  assert.equal(runNowRes.newCount, 0);
+  assert.equal(runNowRes.scannedCount, 3);
+  const afterRunNow = store.queue as Array<{ status: string }>;
+  assert.equal(afterRunNow.filter((q) => q.status === 'pending').length, 0);
+  assert.equal(afterRunNow.filter((q) => q.status === 'kept').length, 23);
+  assert.equal((store.stats as { scanned: number }).scanned, 23);
+
+  const debugRes = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  const entries = (debugRes.report as { entries: Array<{ event: string }> }).entries;
+  assert.ok(entries.some((e) => e.event === 'poll.scan_start'));
+  assert.ok(entries.some((e) => e.event === 'poll.scan_done'));
+
+  // Step 4: Turning master switch OFF then ON with API key schedules an immediate runSoon alarm
+  await sendMessage({ type: 'UPDATE_SETTINGS', settings: { enabled: false } });
+  const beforeTurnOn = alarmHistory.length;
+  await sendMessage({ type: 'UPDATE_SETTINGS', settings: { enabled: true } });
+  const addedAlarms = alarmHistory.slice(beforeTurnOn);
+  const createdSoon = addedAlarms.find((e) => e.action === 'create');
+  assert.ok(createdSoon && createdSoon.info?.delayInMinutes === 0.1, 'Enabling guard with API key must schedule runSoon alarm');
+});
+
+test('X multi-source reply fetcher merges paginated mentions + all notifications, live search, and own-tweet conversations with GraphQL fallback & x.fetch_trace', async () => {
+  const files = buildExtensionFiles();
+  const nowStr = new Date().toUTCString();
+  const oldStr = new Date(Date.now() - 48 * 3600 * 1000).toUTCString();
+  const rootTweetId = '2134893768423944317';
+
+  const { sendMessage, store } = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      if (query.domain !== 'x.com') return [];
+      if (query.name === 'auth_token') return [{ name: 'auth_token', value: 'x_auth_token_mock_123456', domain: '.x.com' }];
+      if (query.name === 'ct0') return [{ name: 'ct0', value: 'x_ct0_csrf_mock', domain: '.x.com' }];
+      if (query.name === 'twid') return [{ name: 'twid', value: encodeURIComponent('u=999001'), domain: '.x.com' }];
+      return [];
+    },
+    fetchHandler: async (url) => {
+      // 1) mentions.json page 1 -> 1 reply + Bottom cursor; page 2 -> 1 more reply
+      if (url.includes('/i/api/2/notifications/mentions.json')) {
+        if (url.includes('cursor=MENTION_P2')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              globalObjects: {
+                users: { '2002': { id_str: '2002', screen_name: 'mention_user2', name: 'Mention Two' } },
+                tweets: {
+                  r_mention_page2: {
+                    id_str: 'r_mention_page2',
+                    full_text: '@JeffreyCalm 第二页的提及回复',
+                    created_at: nowStr,
+                    user_id_str: '2002',
+                    in_reply_to_status_id_str: rootTweetId,
+                    in_reply_to_user_id_str: '999001',
+                    in_reply_to_screen_name: 'JeffreyCalm',
+                    conversation_id_str: rootTweetId,
+                  },
+                },
+              },
+              timeline: { instructions: [] },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            globalObjects: {
+              users: {
+                '999001': { id_str: '999001', screen_name: 'JeffreyCalm', name: 'Jeffrey' },
+                '2001': { id_str: '2001', screen_name: 'mention_user1', name: 'Mention One' },
+              },
+              tweets: {
+                r_mention_1: {
+                  id_str: 'r_mention_1',
+                  full_text: '@JeffreyCalm 第一页的提及回复',
+                  created_at: nowStr,
+                  user_id_str: '2001',
+                  in_reply_to_status_id_str: rootTweetId,
+                  in_reply_to_user_id_str: '999001',
+                  in_reply_to_screen_name: 'JeffreyCalm',
+                  conversation_id_str: rootTweetId,
+                },
+              },
+            },
+            timeline: {
+              instructions: [
+                {
+                  addEntries: {
+                    entries: [
+                      {
+                        entryId: 'cursor-bottom-1',
+                        content: { operation: { cursor: { cursorType: 'Bottom', value: 'MENTION_P2' } } },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          }),
+        };
+      }
+
+      // 2) all.json -> another reply NOT present in mentions.json
+      if (url.includes('/i/api/2/notifications/all.json')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            globalObjects: {
+              users: { '2003': { id_str: '2003', screen_name: 'all_tab_user', name: 'All Tab User' } },
+              tweets: {
+                r_all_1: {
+                  id_str: 'r_all_1',
+                  full_text: '@JeffreyCalm 只在全部通知里出现的回复',
+                  created_at: nowStr,
+                  user_id_str: '2003',
+                  in_reply_to_status_id_str: rootTweetId,
+                  in_reply_to_user_id_str: '999001',
+                  in_reply_to_screen_name: 'JeffreyCalm',
+                  conversation_id_str: rootTweetId,
+                },
+              },
+            },
+            timeline: { instructions: [] },
+          }),
+        };
+      }
+
+      // 3) search/adaptive.json -> quality-filtered reply to:JeffreyCalm
+      if (url.includes('/i/api/2/search/adaptive.json')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            globalObjects: {
+              users: { '2004': { id_str: '2004', screen_name: 'search_user', name: 'Search User' } },
+              tweets: {
+                r_search_1: {
+                  id_str: 'r_search_1',
+                  full_text: '@JeffreyCalm 被通知质量过滤掉但搜索能抓到的回复',
+                  created_at: nowStr,
+                  user_id_str: '2004',
+                  in_reply_to_status_id_str: rootTweetId,
+                  in_reply_to_user_id_str: '999001',
+                  in_reply_to_screen_name: 'JeffreyCalm',
+                  conversation_id_str: rootTweetId,
+                },
+              },
+            },
+            timeline: { instructions: [] },
+          }),
+        };
+      }
+
+      // 4) REST profile & conversation return 404 -> forces dynamic GraphQL discovery fallback!
+      if (url.includes('/i/api/2/timeline/profile/') || url.includes('/i/api/2/timeline/conversation/')) {
+        return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+      }
+
+      // 5) Dynamic GraphQL discovery via x.com/home + abs.twimg.com main bundle
+      if (url === 'https://x.com/home') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () =>
+            '<html><script src="https://abs.twimg.com/responsive-web/client-web/main.abc12345.js"></script></html>',
+        };
+      }
+      if (url === 'https://abs.twimg.com/responsive-web/client-web/main.abc12345.js') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () =>
+            'e.exports={queryId:"QID_USER_TWEETS_1",operationName:"UserTweets",metadata:{featureSwitches:["rweb_video_screen_enabled"]}};e.exports={queryId:"QID_TWEET_DETAIL_1",operationName:"TweetDetail",metadata:{featureSwitches:["rweb_video_screen_enabled"],fieldToggles:["withArticleRichContentState"]}};',
+        };
+      }
+
+      // 6) GraphQL UserTweets -> returns root tweet 2134893768423944317
+      if (url.includes('/i/api/graphql/QID_USER_TWEETS_1/UserTweets')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              user: {
+                result: {
+                  timeline_v2: {
+                    timeline: {
+                      instructions: [
+                        {
+                          entries: [
+                            {
+                              content: {
+                                itemContent: {
+                                  tweet_results: {
+                                    result: {
+                                      __typename: 'Tweet',
+                                      rest_id: rootTweetId,
+                                      core: {
+                                        user_results: {
+                                          result: {
+                                            rest_id: '999001',
+                                            core: { screen_name: 'JeffreyCalm', name: 'Jeffrey' },
+                                          },
+                                        },
+                                      },
+                                      legacy: {
+                                        id_str: rootTweetId,
+                                        full_text: '这是博主发布的原推文 2134893768423944317',
+                                        created_at: nowStr,
+                                        user_id_str: '999001',
+                                        conversation_id_str: rootTweetId,
+                                        reply_count: 12,
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        };
+      }
+
+      // 7) GraphQL TweetDetail (Recency) -> direct reply with note_tweet, nested reply, ShowMoreThreadsPrompt spam-folded reply, plus self & old replies
+      if (url.includes('/i/api/graphql/QID_TWEET_DETAIL_1/TweetDetail')) {
+        assert.ok(url.includes('Recency'), 'TweetDetail must request rankingMode=Recency');
+        if (url.includes('SPAM_CURSOR_1')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              data: {
+                threaded_conversation_with_injections_v2: {
+                  instructions: [
+                    {
+                      entries: [
+                        {
+                          content: {
+                            itemContent: {
+                              tweet_results: {
+                                result: {
+                                  __typename: 'TweetWithVisibilityResults',
+                                  tweet: {
+                                    rest_id: 'r_conv_spam_folded',
+                                    core: {
+                                      user_results: {
+                                        result: {
+                                          rest_id: '2007',
+                                          core: { screen_name: 'folded_troll', name: 'Folded Troll' },
+                                        },
+                                      },
+                                    },
+                                    legacy: {
+                                      id_str: 'r_conv_spam_folded',
+                                      full_text: '@JeffreyCalm 被折叠在更多回复里的杠精评论',
+                                      created_at: nowStr,
+                                      user_id_str: '2007',
+                                      in_reply_to_status_id_str: rootTweetId,
+                                      in_reply_to_user_id_str: '999001',
+                                      in_reply_to_screen_name: 'JeffreyCalm',
+                                      conversation_id_str: rootTweetId,
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              threaded_conversation_with_injections_v2: {
+                instructions: [
+                  {
+                    entries: [
+                      {
+                        content: {
+                          items: [
+                            {
+                              item: {
+                                itemContent: {
+                                  tweet_results: {
+                                    result: {
+                                      __typename: 'Tweet',
+                                      rest_id: 'r_conv_direct',
+                                      core: {
+                                        user_results: {
+                                          result: {
+                                            rest_id: '2005',
+                                            core: { screen_name: 'long_replier', name: 'Long Replier' },
+                                          },
+                                        },
+                                      },
+                                      note_tweet: {
+                                        note_tweet_results: {
+                                          result: {
+                                            text: '@JeffreyCalm 这是一条超过 280 字的完整长回复正文（通过 note_tweet 拉取，绝不截断）',
+                                          },
+                                        },
+                                      },
+                                      legacy: {
+                                        id_str: 'r_conv_direct',
+                                        full_text: '@JeffreyCalm 截断版...',
+                                        created_at: nowStr,
+                                        user_id_str: '2005',
+                                        in_reply_to_status_id_str: rootTweetId,
+                                        in_reply_to_user_id_str: '999001',
+                                        in_reply_to_screen_name: 'JeffreyCalm',
+                                        conversation_id_str: rootTweetId,
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                            {
+                              item: {
+                                itemContent: {
+                                  tweet_results: {
+                                    result: {
+                                      __typename: 'Tweet',
+                                      rest_id: 'r_conv_nested',
+                                      core: {
+                                        user_results: {
+                                          result: {
+                                            rest_id: '2006',
+                                            legacy: { screen_name: 'nested_replier', name: 'Nested' },
+                                          },
+                                        },
+                                      },
+                                      legacy: {
+                                        id_str: 'r_conv_nested',
+                                        full_text: '@long_replier 在原推评论区里的楼中楼回复',
+                                        created_at: nowStr,
+                                        user_id_str: '2006',
+                                        in_reply_to_status_id_str: 'r_conv_direct',
+                                        in_reply_to_user_id_str: '2005',
+                                        in_reply_to_screen_name: 'long_replier',
+                                        conversation_id_str: rootTweetId,
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                            {
+                              item: {
+                                itemContent: {
+                                  tweet_results: {
+                                    result: {
+                                      __typename: 'Tweet',
+                                      rest_id: 'r_self_reply_skip',
+                                      legacy: {
+                                        id_str: 'r_self_reply_skip',
+                                        full_text: '博主自己的回复应当跳过',
+                                        created_at: nowStr,
+                                        user_id_str: '999001',
+                                        in_reply_to_status_id_str: rootTweetId,
+                                        conversation_id_str: rootTweetId,
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                            {
+                              item: {
+                                itemContent: {
+                                  tweet_results: {
+                                    result: {
+                                      __typename: 'Tweet',
+                                      rest_id: 'r_old_reply_skip',
+                                      legacy: {
+                                        id_str: 'r_old_reply_skip',
+                                        full_text: '48小时前的旧回复应当跳过',
+                                        created_at: oldStr,
+                                        user_id_str: '2008',
+                                        in_reply_to_status_id_str: rootTweetId,
+                                        conversation_id_str: rootTweetId,
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                      {
+                        content: {
+                          itemContent: {
+                            cursorType: 'ShowMoreThreadsPrompt',
+                            value: 'SPAM_CURSOR_1',
+                          },
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          }),
+        };
+      }
+
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      debugMode: true,
+      recentWindowHours: 24,
+      platforms: {
+        weibo: { enabled: false, mode: 'spare' },
+        x: { enabled: true, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
+      },
+    },
+  });
+
+  const res = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: false });
+  assert.equal(res.ok, true);
+  assert.equal(res.pulledCount, 7, 'Expected all 7 distinct replies across mentions(2p), all, search, and TweetDetail(2p)');
+
+  const queue = store.queue as Array<{
+    id: string;
+    authorName: string;
+    text: string;
+    postUrl: string;
+    commentUrl: string;
+  }>;
+  const byId = new Map(queue.map((item) => [item.id, item]));
+  for (const expectedId of [
+    'r_mention_1',
+    'r_mention_page2',
+    'r_all_1',
+    'r_search_1',
+    'r_conv_direct',
+    'r_conv_nested',
+    'r_conv_spam_folded',
+  ]) {
+    assert.ok(byId.has(expectedId), `Missing expected X reply ${expectedId}`);
+  }
+  assert.equal(byId.has('r_self_reply_skip'), false);
+  assert.equal(byId.has('r_old_reply_skip'), false);
+
+  // Verify 2025/2026 core.screen_name + note_tweet + root postUrl for nested replies
+  assert.equal(byId.get('r_conv_direct')!.authorName, 'long_replier');
+  assert.ok(byId.get('r_conv_direct')!.text.includes('note_tweet'));
+  assert.equal(byId.get('r_conv_nested')!.postUrl, `https://x.com/JeffreyCalm/status/${rootTweetId}`);
+  assert.equal(byId.get('r_conv_spam_folded')!.authorName, 'folded_troll');
+
+  // Verify privacy-safe x.fetch_trace logged with zero tweet content leaked
+  const debugRes = await sendMessage({ type: 'EXPORT_DEBUG_LOGS' });
+  const entries = (debugRes.report as { entries: Array<{ event: string; detail?: Record<string, unknown> }> }).entries;
+  const xTrace = entries.find((e) => e.event === 'x.fetch_trace');
+  assert.ok(xTrace && xTrace.detail, 'x.fetch_trace must be logged');
+  assert.equal(xTrace.detail.extractedCount, 7);
+  const traceStr = JSON.stringify(xTrace.detail);
+  assert.equal(traceStr.includes('被折叠在更多回复里'), false, 'x.fetch_trace must never leak tweet text');
+  assert.equal(traceStr.includes('folded_troll'), false, 'x.fetch_trace must never leak commenter handles');
 });
 
 test('generateShieldIconPng emits valid PNG signatures for 16, 48, and 128px icons', () => {

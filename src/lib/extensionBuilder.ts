@@ -206,10 +206,18 @@ const WEIBO_DELETE_ENDPOINTS = [
 const X_WEB_PUBLIC_BEARER =
   'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
 
+const X_COMMON_TIMELINE_PARAMS =
+  'include_profile_interstitial_type=1&include_blocking=1&include_blocked_by=1&include_followed_by=1&include_want_retweets=1&include_mute_edge=1&include_can_dm=1&include_can_media_tag=1&include_ext_is_blue_verified=1&skip_status=1&cards_platform=Web-12&include_cards=1&include_ext_alt_text=true&include_reply_count=1&tweet_mode=extended&include_entities=true&include_user_entities=true&send_error_codes=true&simple_quoted_tweet=true';
+
 const X_RECEIVED_REPLY_ENDPOINTS = [
-  'https://x.com/i/api/2/notifications/mentions.json?include_profile_interstitial_type=1&count=20&tweet_mode=extended',
-  'https://x.com/i/api/2/notifications/all.json?include_profile_interstitial_type=1&count=20&tweet_mode=extended',
+  \`https://x.com/i/api/2/notifications/mentions.json?\${X_COMMON_TIMELINE_PARAMS}&count=40\`,
+  \`https://x.com/i/api/2/notifications/all.json?\${X_COMMON_TIMELINE_PARAMS}&count=40\`,
 ];
+
+const X_ACCOUNT_SETTINGS_URL = 'https://x.com/i/api/1.1/account/settings.json';
+const X_SEARCH_ADAPTIVE_URL = 'https://x.com/i/api/2/search/adaptive.json';
+const X_GRAPHQL_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+let xGraphqlCache = { ops: {}, fetchedAt: 0 };
 
 const X_MODERATE_TWEET_QUERY_ID = 'pjFnHGVqCjTcZol0xcBJjw';
 const X_MODERATE_TWEET_URL = \`https://x.com/i/api/graphql/\${X_MODERATE_TWEET_QUERY_ID}/ModerateTweet\`;
@@ -733,11 +741,18 @@ async function getState() {
   };
 }
 
-async function scheduleAlarm(minutes) {
+async function scheduleAlarm(minutes, opts = {}) {
+  const periodInMinutes = Math.max(1, Number(minutes) || 5);
+  const runSoon = Boolean(opts.runSoon);
+  if (!runSoon && typeof chrome.alarms?.get === 'function') {
+    const existing = await chrome.alarms.get(ALARM_NAME).catch(() => null);
+    if (existing && Number(existing.periodInMinutes) === periodInMinutes) {
+      return;
+    }
+  }
   await chrome.alarms.clear(ALARM_NAME);
-  chrome.alarms.create(ALARM_NAME, {
-    periodInMinutes: Math.max(1, Number(minutes) || 5),
-  });
+  const alarmInfo = runSoon ? { delayInMinutes: 0.1, periodInMinutes } : { periodInMinutes };
+  chrome.alarms.create(ALARM_NAME, alarmInfo);
 }
 
 // ==================== 各平台 Cookie 鉴权（纯后台直连，不干扰用户标签页） ====================
@@ -1254,14 +1269,348 @@ async function deleteWeiboComment(commentId) {
 
 // ==================== X：拉取收到的回复 & Hide reply ====================
 
-async function fetchXReceivedReplies(windowHours, onSelfHandle) {
-  const session = await getXSession();
+function mergeXUser(usersMap, uid, userObj) {
+  const id = String(uid || userObj?.id_str || userObj?.rest_id || '').trim();
+  if (!id || !userObj || typeof userObj !== 'object') return;
+  const screenName = String(
+    userObj.screen_name || userObj.core?.screen_name || userObj.legacy?.screen_name || '',
+  )
+    .trim()
+    .replace(/^@/, '');
+  const displayName = String(userObj.name || userObj.core?.name || userObj.legacy?.name || '').trim();
+  const prev = usersMap.get(id);
+  if (!prev) {
+    usersMap.set(id, { id_str: id, screen_name: screenName, name: displayName });
+  } else {
+    if (screenName && !prev.screen_name) prev.screen_name = screenName;
+    if (displayName && !prev.name) prev.name = displayName;
+  }
+}
+
+function mergeXTweet(tweetsMap, rawTw, sourceTag) {
+  if (!rawTw || typeof rawTw !== 'object') return { added: false, createdMs: NaN };
+  const id = String(rawTw.id_str || rawTw.rest_id || '').trim();
+  if (!id) return { added: false, createdMs: NaN };
+  const fullText = String(rawTw.full_text || rawTw.text || '').trim();
+  const createdAt = String(rawTw.created_at || '').trim();
+  const createdMs = createdAt ? Date.parse(createdAt) : NaN;
+  const userId = String(rawTw.user_id_str || '').trim();
+  const inReplyToStatusId = String(rawTw.in_reply_to_status_id_str || '').trim();
+  const inReplyToUserId = String(rawTw.in_reply_to_user_id_str || '').trim();
+  const inReplyToScreenName = String(rawTw.in_reply_to_screen_name || '').trim().replace(/^@/, '');
+  const conversationId = String(rawTw.conversation_id_str || '').trim();
+  const replyCount =
+    typeof rawTw.reply_count === 'number' && Number.isFinite(rawTw.reply_count) ? rawTw.reply_count : null;
+
+  const prev = tweetsMap.get(id);
+  if (!prev) {
+    tweetsMap.set(id, {
+      id_str: id,
+      full_text: fullText,
+      created_at: createdAt,
+      user_id_str: userId,
+      in_reply_to_status_id_str: inReplyToStatusId,
+      in_reply_to_user_id_str: inReplyToUserId,
+      in_reply_to_screen_name: inReplyToScreenName,
+      conversation_id_str: conversationId,
+      reply_count: replyCount,
+      sources: new Set(sourceTag ? [sourceTag] : []),
+    });
+    return { added: true, createdMs };
+  }
+  if (fullText.length > prev.full_text.length) prev.full_text = fullText;
+  if (createdAt && !prev.created_at) prev.created_at = createdAt;
+  if (userId && !prev.user_id_str) prev.user_id_str = userId;
+  if (inReplyToStatusId && !prev.in_reply_to_status_id_str) prev.in_reply_to_status_id_str = inReplyToStatusId;
+  if (inReplyToUserId && !prev.in_reply_to_user_id_str) prev.in_reply_to_user_id_str = inReplyToUserId;
+  if (inReplyToScreenName && !prev.in_reply_to_screen_name) prev.in_reply_to_screen_name = inReplyToScreenName;
+  if (conversationId && !prev.conversation_id_str) prev.conversation_id_str = conversationId;
+  if (replyCount !== null && (prev.reply_count === null || replyCount > prev.reply_count)) {
+    prev.reply_count = replyCount;
+  }
+  if (sourceTag) prev.sources.add(sourceTag);
+  return { added: false, createdMs };
+}
+
+function collectXTweetsFromGlobalObjects(data, tweetsMap, usersMap, sourceTag) {
+  const users = data?.globalObjects?.users || {};
+  for (const [uid, u] of Object.entries(users)) {
+    mergeXUser(usersMap, uid, u);
+  }
+  const tweets = data?.globalObjects?.tweets || {};
+  let rawCount = 0;
+  let addedCount = 0;
+  let oldestCreatedMs = Infinity;
+  for (const tw of Object.values(tweets)) {
+    if (!tw || typeof tw !== 'object') continue;
+    rawCount += 1;
+    const { added, createdMs } = mergeXTweet(tweetsMap, tw, sourceTag);
+    if (added) addedCount += 1;
+    if (Number.isFinite(createdMs) && createdMs < oldestCreatedMs) {
+      oldestCreatedMs = createdMs;
+    }
+  }
+  return { rawCount, addedCount, oldestCreatedMs };
+}
+
+function collectXTweetsFromGraphQL(root, tweetsMap, usersMap, sourceTag) {
+  let rawCount = 0;
+  let addedCount = 0;
+  let oldestCreatedMs = Infinity;
+  if (!root || typeof root !== 'object') return { rawCount, addedCount, oldestCreatedMs };
+
+  const visited = new Set();
+  const stack = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || visited.has(node)) continue;
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
+      }
+      continue;
+    }
+
+    const tweetObj =
+      node.__typename === 'TweetWithVisibilityResults' && node.tweet
+        ? node.tweet
+        : node.legacy && (node.rest_id || node.legacy.id_str) && (node.legacy.full_text !== undefined || node.note_tweet)
+          ? node
+          : null;
+
+    if (tweetObj && tweetObj.legacy) {
+      const legacy = tweetObj.legacy;
+      const userResult = tweetObj.core?.user_results?.result;
+      const resolvedUid = String(legacy.user_id_str || userResult?.rest_id || '').trim();
+      if (userResult && resolvedUid) {
+        mergeXUser(usersMap, resolvedUid, userResult);
+      }
+      const noteText = String(tweetObj.note_tweet?.note_tweet_results?.result?.text || '').trim();
+      const legacyText = String(legacy.full_text || legacy.text || '').trim();
+      const bestText = noteText.length > legacyText.length ? noteText : legacyText;
+      rawCount += 1;
+      const { added, createdMs } = mergeXTweet(
+        tweetsMap,
+        {
+          id_str: String(tweetObj.rest_id || legacy.id_str || ''),
+          full_text: bestText,
+          created_at: legacy.created_at || '',
+          user_id_str: resolvedUid,
+          in_reply_to_status_id_str: legacy.in_reply_to_status_id_str || '',
+          in_reply_to_user_id_str: legacy.in_reply_to_user_id_str || '',
+          in_reply_to_screen_name: legacy.in_reply_to_screen_name || '',
+          conversation_id_str: legacy.conversation_id_str || '',
+          reply_count: typeof legacy.reply_count === 'number' ? legacy.reply_count : null,
+        },
+        sourceTag,
+      );
+      if (added) addedCount += 1;
+      if (Number.isFinite(createdMs) && createdMs < oldestCreatedMs) {
+        oldestCreatedMs = createdMs;
+      }
+    }
+
+    for (const val of Object.values(node)) {
+      if (val && typeof val === 'object' && !visited.has(val)) {
+        stack.push(val);
+      }
+    }
+  }
+  return { rawCount, addedCount, oldestCreatedMs };
+}
+
+function extractXCursors(data, targetTypes = ['Bottom']) {
+  const wanted = new Set(targetTypes.map((t) => String(t).toLowerCase()));
+  const found = [];
+  const seenValues = new Set();
+
+  function recordCursor(cursorType, value) {
+    const typeNorm = String(cursorType || '').trim();
+    const valStr = String(value || '').trim();
+    if (!typeNorm || !valStr) return;
+    if (!wanted.has(typeNorm.toLowerCase())) return;
+    if (seenValues.has(valStr)) return;
+    seenValues.add(valStr);
+    found.push({ cursorType: typeNorm, value: valStr });
+  }
+
+  function inspectEntry(entry) {
+    if (!entry || typeof entry !== 'object') return;
+    const content = entry.content || entry.item?.itemContent;
+    if (content?.operation?.cursor) {
+      recordCursor(content.operation.cursor.cursorType, content.operation.cursor.value);
+    }
+    if (content?.cursorType && content?.value) {
+      recordCursor(content.cursorType, content.value);
+    }
+    if (content?.itemContent?.cursorType && content?.itemContent?.value) {
+      recordCursor(content.itemContent.cursorType, content.itemContent.value);
+    }
+    if (Array.isArray(content?.items)) {
+      for (const sub of content.items) inspectEntry(sub);
+    }
+  }
+
+  if (!data || typeof data !== 'object') return found;
+  const visited = new Set();
+  const stack = [data];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || visited.has(node)) continue;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (const el of node) {
+        if (el && typeof el === 'object') stack.push(el);
+      }
+      continue;
+    }
+    if (Array.isArray(node.instructions)) {
+      for (const inst of node.instructions) {
+        if (!inst || typeof inst !== 'object') continue;
+        if (Array.isArray(inst.addEntries?.entries)) {
+          for (const e of inst.addEntries.entries) inspectEntry(e);
+        }
+        if (inst.replaceEntry?.entry) inspectEntry(inst.replaceEntry.entry);
+        if (Array.isArray(inst.entries)) {
+          for (const e of inst.entries) inspectEntry(e);
+        }
+        if (inst.entry) inspectEntry(inst.entry);
+        if (Array.isArray(inst.moduleItems)) {
+          for (const e of inst.moduleItems) inspectEntry(e);
+        }
+      }
+    }
+    for (const val of Object.values(node)) {
+      if (val && typeof val === 'object' && !visited.has(val)) stack.push(val);
+    }
+  }
+  return found;
+}
+
+function parseXGraphQLBundleOps(jsText) {
+  const ops = {};
+  if (!jsText || typeof jsText !== 'string') return ops;
+  const targets = new Set(['UserTweets', 'TweetDetail', 'SearchTimeline', 'NotificationsTimeline', 'ModerateTweet']);
+  const re = /queryId:"([A-Za-z0-9_-]{10,40})",operationName:"([A-Za-z0-9_]+)"([^}]{0,2500})/g;
+  let m;
+  while ((m = re.exec(jsText)) !== null) {
+    const queryId = m[1];
+    const opName = m[2];
+    if (!targets.has(opName)) continue;
+    const tail = m[3] || '';
+    const fsMatch = tail.match(/featureSwitches:\\[([^\\]]*)\\]/);
+    const ftMatch = tail.match(/fieldToggles:\\[([^\\]]*)\\]/);
+    const parseQuotedList = (raw) =>
+      raw
+        ? [...raw.matchAll(/"([^"]+)"/g)].map((x) => x[1]).filter(Boolean)
+        : [];
+    ops[opName] = {
+      queryId,
+      featureSwitches: parseQuotedList(fsMatch ? fsMatch[1] : ''),
+      fieldToggles: parseQuotedList(ftMatch ? ftMatch[1] : ''),
+    };
+  }
+  return ops;
+}
+
+async function discoverXGraphQLOps() {
+  if (xGraphqlCache.fetchedAt && Date.now() - xGraphqlCache.fetchedAt < X_GRAPHQL_CACHE_TTL_MS && Object.keys(xGraphqlCache.ops).length > 0) {
+    return xGraphqlCache.ops;
+  }
+  try {
+    const homeRes = await fetchWithTimeout(
+      'https://x.com/home',
+      { method: 'GET', credentials: 'include', headers: { Accept: 'text/html,*/*' } },
+      8000,
+    );
+    if (!homeRes.ok) return xGraphqlCache.ops;
+    const html = await homeRes.text();
+    const bundleUrls = Array.from(
+      new Set(
+        [...html.matchAll(/https:\\/\\/abs\\.twimg\\.com\\/responsive-web\\/client-web(?:-[a-z]+)?\\/(?:main|api)\\.[A-Za-z0-9_-]+\\.js/g)].map(
+          (m) => m[0],
+        ),
+      ),
+    ).slice(0, 2);
+    const mergedOps = {};
+    for (const url of bundleUrls) {
+      try {
+        const jsRes = await fetchWithTimeout(url, { method: 'GET', credentials: 'omit' }, 8000);
+        if (!jsRes.ok) continue;
+        const jsText = await jsRes.text();
+        Object.assign(mergedOps, parseXGraphQLBundleOps(jsText));
+      } catch {
+        // ignore single bundle fetch error
+      }
+    }
+    if (Object.keys(mergedOps).length > 0) {
+      xGraphqlCache = { ops: mergedOps, fetchedAt: Date.now() };
+    }
+  } catch {
+    // ignore discovery error; REST v2 results remain intact
+  }
+  return xGraphqlCache.ops;
+}
+
+function buildXGraphQLFeatures(featureSwitches) {
+  const trueDefaults = new Set([
+    'rweb_tipjar_consumption_enabled',
+    'responsive_web_graphql_exclude_directive_enabled',
+    'verified_phone_label_enabled',
+    'creator_subscriptions_tweet_preview_api_enabled',
+    'responsive_web_graphql_timeline_navigation_enabled',
+    'responsive_web_graphql_skip_user_profile_image_extensions_enabled',
+    'tweetypie_unmention_optimization_enabled',
+    'responsive_web_edit_tweet_api_enabled',
+    'graphql_is_translatable_rweb_tweet_is_translatable_enabled',
+    'view_counts_everywhere_api_enabled',
+    'longform_notetweets_consumption_enabled',
+    'responsive_web_twitter_article_tweet_consumption_enabled',
+    'tweet_awards_web_tipping_enabled',
+    'freedom_of_speech_not_reach_fetch_enabled',
+    'standardized_nudges_misinfo',
+    'tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled',
+    'longform_notetweets_rich_text_read_enabled',
+    'longform_notetweets_inline_media_enabled',
+    'responsive_web_enhance_cards_enabled',
+  ]);
+  const features = {};
+  for (const key of trueDefaults) features[key] = true;
+  if (Array.isArray(featureSwitches)) {
+    for (const key of featureSwitches) {
+      if (!(key in features)) features[key] = false;
+    }
+  }
+  return features;
+}
+
+async function callXGraphQLQuery(opName, variables, headers) {
+  const ops = await discoverXGraphQLOps();
+  const op = ops[opName];
+  if (!op?.queryId) return { ok: false, status: 0, data: null, skipped: 'no_query_id' };
+  const params = new URLSearchParams();
+  params.set('variables', JSON.stringify(variables));
+  params.set('features', JSON.stringify(buildXGraphQLFeatures(op.featureSwitches)));
+  if (Array.isArray(op.fieldToggles) && op.fieldToggles.length > 0) {
+    const toggles = {};
+    for (const k of op.fieldToggles) toggles[k] = false;
+    params.set('fieldToggles', JSON.stringify(toggles));
+  }
+  const url = \`https://x.com/i/api/graphql/\${encodeURIComponent(op.queryId)}/\${encodeURIComponent(opName)}?\${params.toString()}\`;
+  try {
+    return await fetchJsonWithTimeout(url, { credentials: 'include', headers }, 10000);
+  } catch (err) {
+    return { ok: false, status: 0, data: null, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf) {
+  const session = await getXSession(cachedSelf);
   if (!session.loggedIn) {
     throw new Error('X 未登录（未检测到 x.com 的 auth_token / ct0 Cookie）');
   }
-
-  let data = null;
-  let lastFail = '';
 
   await ensurePlatformHeaderRules();
   const headers = {
@@ -1270,65 +1619,357 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle) {
     'x-csrf-token': session.ct0,
     'x-twitter-auth-type': 'OAuth2Session',
     'x-twitter-active-user': 'yes',
+    'x-twitter-client-language': 'en',
   };
-  for (const url of X_RECEIVED_REPLY_ENDPOINTS) {
-    let res;
-    try {
-      res = await fetchJsonWithTimeout(url, { credentials: 'include', headers }, 10000);
-    } catch (err) {
-      lastFail = err instanceof Error ? err.message : String(err);
-      continue;
+
+  const cutoffMs = Date.now() - Math.max(1, windowHours) * 3600 * 1000;
+  const tweetsMap = new Map();
+  const usersMap = new Map();
+  let anySourceSucceeded = false;
+  let lastFail = '';
+
+  const trace = {
+    hasSelfUserId: Boolean(session.selfUserId),
+    selfHandleResolved: false,
+    sources: {},
+    ownRootCount: 0,
+    conversationsQueried: 0,
+    graphqlUsed: [],
+  };
+
+  async function fetchPaginatedRestTimeline(baseUrl, sourceKey, maxPages, cursorTypes) {
+    let cursor = '';
+    const usedCursors = new Set();
+    let pagesFetched = 0;
+    let totalRaw = 0;
+    let totalAdded = 0;
+    let lastStatus = 0;
+    let succeeded = false;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      const url = cursor
+        ? \`\${baseUrl}\${baseUrl.includes('?') ? '&' : '?'}cursor=\${encodeURIComponent(cursor)}\`
+        : baseUrl;
+      let res;
+      try {
+        res = await fetchJsonWithTimeout(url, { credentials: 'include', headers }, 10000);
+      } catch (err) {
+        lastFail = err instanceof Error ? err.message : String(err);
+        break;
+      }
+      lastStatus = res.status;
+      if (!res.ok || !res.data?.globalObjects?.tweets) {
+        if (!res.ok) lastFail = \`HTTP \${res.status}\`;
+        break;
+      }
+      succeeded = true;
+      anySourceSucceeded = true;
+      pagesFetched += 1;
+      const { rawCount, addedCount, oldestCreatedMs } = collectXTweetsFromGlobalObjects(
+        res.data,
+        tweetsMap,
+        usersMap,
+        sourceKey,
+      );
+      totalRaw += rawCount;
+      totalAdded += addedCount;
+      if (rawCount === 0 || (Number.isFinite(oldestCreatedMs) && oldestCreatedMs < cutoffMs)) {
+        break;
+      }
+      const nextCursors = extractXCursors(res.data, cursorTypes);
+      const next = nextCursors.find((c) => !usedCursors.has(c.value));
+      if (!next) break;
+      usedCursors.add(next.value);
+      cursor = next.value;
     }
-    if (!res.ok) {
-      lastFail = \`HTTP \${res.status}\`;
-      continue;
-    }
-    if (res.data?.globalObjects?.tweets) {
-      data = res.data;
-      break;
+
+    return { succeeded, status: lastStatus, pages: pagesFetched, raw: totalRaw, added: totalAdded };
+  }
+
+  // 1) 并行拉取 notifications/mentions.json 与 notifications/all.json（合并去重 + Bottom 游标翻页，不再命中第一个就 break）
+  const [mentionsStat, allStat] = await Promise.all([
+    fetchPaginatedRestTimeline(X_RECEIVED_REPLY_ENDPOINTS[0], 'mentions', 3, ['Bottom']),
+    fetchPaginatedRestTimeline(X_RECEIVED_REPLY_ENDPOINTS[1], 'all', 3, ['Bottom']),
+  ]);
+  trace.sources.mentions = mentionsStat;
+  trace.sources.all = allStat;
+
+  // 若 REST 通知均未成功，尝试 GraphQL NotificationsTimeline
+  if (!mentionsStat.succeeded && !allStat.succeeded) {
+    const gqlNotif = await callXGraphQLQuery(
+      'NotificationsTimeline',
+      { timeline_type: 'All', count: 40 },
+      headers,
+    );
+    if (gqlNotif.ok && gqlNotif.data) {
+      anySourceSucceeded = true;
+      trace.graphqlUsed.push('NotificationsTimeline');
+      const stats = collectXTweetsFromGraphQL(gqlNotif.data, tweetsMap, usersMap, 'all');
+      trace.sources.graphqlNotifications = { status: gqlNotif.status, ...stats };
+    } else {
+      trace.sources.graphqlNotifications = { status: gqlNotif.status || 0 };
     }
   }
 
-  if (!data) {
+  // 2) 解析当前登录用户 handle（优先从已拉取用户/缓存/回复目标推断，缺失则调轻量的 account/settings.json）
+  let selfHandle = String(
+    (session.selfUserId && usersMap.get(session.selfUserId)?.screen_name) || session.selfName || '',
+  )
+    .trim()
+    .replace(/^@/, '');
+  if (!selfHandle && session.selfUserId) {
+    for (const tw of tweetsMap.values()) {
+      if (tw.in_reply_to_user_id_str === session.selfUserId && tw.in_reply_to_screen_name) {
+        selfHandle = tw.in_reply_to_screen_name;
+        break;
+      }
+    }
+  }
+  if (!selfHandle) {
+    try {
+      const settingsRes = await fetchJsonWithTimeout(X_ACCOUNT_SETTINGS_URL, { credentials: 'include', headers }, 6000);
+      if (settingsRes.ok && settingsRes.data?.screen_name) {
+        selfHandle = String(settingsRes.data.screen_name).trim().replace(/^@/, '');
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (selfHandle) {
+    trace.selfHandleResolved = true;
+    if (typeof onSelfHandle === 'function') onSelfHandle(selfHandle);
+  }
+
+  // 3) 实时搜索 to:<selfHandle> -from:<selfHandle>（绕过 X 通知质量过滤器/认证优先过滤）
+  if (selfHandle) {
+    const searchQuery = \`to:\${selfHandle} -from:\${selfHandle}\`;
+    const searchUrl = \`\${X_SEARCH_ADAPTIVE_URL}?\${X_COMMON_TIMELINE_PARAMS}&tweet_search_mode=live&query_source=typed_query&count=40&q=\${encodeURIComponent(searchQuery)}\`;
+    const searchStat = await fetchPaginatedRestTimeline(searchUrl, 'search', 2, ['Bottom']);
+    trace.sources.search = searchStat;
+    if (!searchStat.succeeded) {
+      const gqlSearch = await callXGraphQLQuery(
+        'SearchTimeline',
+        {
+          rawQuery: searchQuery,
+          count: 40,
+          querySource: 'typed_query',
+          product: 'Latest',
+        },
+        headers,
+      );
+      if (gqlSearch.ok && gqlSearch.data) {
+        anySourceSucceeded = true;
+        trace.graphqlUsed.push('SearchTimeline');
+        const stats = collectXTweetsFromGraphQL(gqlSearch.data, tweetsMap, usersMap, 'search');
+        trace.sources.graphqlSearch = { status: gqlSearch.status, ...stats };
+      } else {
+        trace.sources.graphqlSearch = { status: gqlSearch.status || 0 };
+      }
+    }
+  }
+
+  // 4) 拉取博主近期原帖列表 + 逐帖拉取对话回复（覆盖通知漏推送、搜索未索引及楼中楼回复）
+  const ownTweetIds = new Set();
+  if (session.selfUserId) {
+    const profileUrl = \`https://x.com/i/api/2/timeline/profile/\${encodeURIComponent(session.selfUserId)}.json?\${X_COMMON_TIMELINE_PARAMS}&include_tweet_replies=false&count=20\`;
+    const profileStat = await fetchPaginatedRestTimeline(profileUrl, 'profile', 1, ['Bottom']);
+    trace.sources.profile = profileStat;
+
+    const hasOwnFromRest = Array.from(tweetsMap.values()).some((tw) => tw.user_id_str === session.selfUserId);
+    if (!profileStat.succeeded || !hasOwnFromRest) {
+      const gqlProfile = await callXGraphQLQuery(
+        'UserTweets',
+        {
+          userId: session.selfUserId,
+          count: 20,
+          includePromotedContent: false,
+          withQuickPromoteEligibilityTweetFields: false,
+          withVoice: true,
+          withV2Timeline: true,
+        },
+        headers,
+      );
+      if (gqlProfile.ok && gqlProfile.data) {
+        anySourceSucceeded = true;
+        trace.graphqlUsed.push('UserTweets');
+        const stats = collectXTweetsFromGraphQL(gqlProfile.data, tweetsMap, usersMap, 'profile');
+        trace.sources.graphqlProfile = { status: gqlProfile.status, ...stats };
+      } else {
+        trace.sources.graphqlProfile = { status: gqlProfile.status || 0 };
+      }
+    }
+
+    const ownRootCutoffMs = Date.now() - Math.max(windowHours * 4, 168) * 3600 * 1000;
+    const ownCandidates = [];
+    for (const tw of tweetsMap.values()) {
+      if (tw.user_id_str === session.selfUserId) {
+        ownTweetIds.add(tw.id_str);
+        if (!tw.in_reply_to_status_id_str && !/^RT\\s+@/i.test(tw.full_text)) {
+          const ts = tw.created_at ? Date.parse(tw.created_at) : Date.now();
+          if (!Number.isFinite(ts) || ts >= ownRootCutoffMs) {
+            if (tw.reply_count === null || tw.reply_count > 0) {
+              ownCandidates.push({ id: tw.id_str, ts: Number.isFinite(ts) ? ts : 0, replies: tw.reply_count ?? 1 });
+            }
+          }
+        }
+      }
+    }
+    // 同时补充通知/搜索中指向本人的父推文 ID
+    for (const tw of tweetsMap.values()) {
+      if (tw.in_reply_to_user_id_str === session.selfUserId) {
+        const rootId = tw.conversation_id_str || tw.in_reply_to_status_id_str;
+        if (rootId) {
+          ownTweetIds.add(rootId);
+          if (tw.in_reply_to_status_id_str) ownTweetIds.add(tw.in_reply_to_status_id_str);
+          if (!ownCandidates.some((c) => c.id === rootId)) {
+            const ts = tw.created_at ? Date.parse(tw.created_at) : Date.now();
+            ownCandidates.push({ id: rootId, ts: Number.isFinite(ts) ? ts : 0, replies: 1 });
+          }
+        }
+      }
+    }
+
+    const rootIdsToFetch = ownCandidates
+      .sort((a, b) => b.ts - a.ts)
+      .slice(0, 8)
+      .map((c) => c.id);
+    trace.ownRootCount = ownTweetIds.size;
+    trace.conversationsQueried = rootIdsToFetch.length;
+
+    let convRestOk = 0;
+    let convGqlOk = 0;
+    let convAdded = 0;
+    const CONV_CONCURRENCY = 3;
+    const CONV_CURSOR_TYPES = ['Bottom', 'ShowMore', 'ShowMoreThreads', 'ShowMoreThreadsPrompt'];
+
+    for (let i = 0; i < rootIdsToFetch.length; i += CONV_CONCURRENCY) {
+      const chunk = rootIdsToFetch.slice(i, i + CONV_CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (rootId) => {
+          const convUrl = \`https://x.com/i/api/2/timeline/conversation/\${encodeURIComponent(rootId)}.json?\${X_COMMON_TIMELINE_PARAMS}&count=40&referrer=tweet\`;
+          const convStat = await fetchPaginatedRestTimeline(convUrl, 'conversation', 2, CONV_CURSOR_TYPES);
+          if (convStat.succeeded) {
+            convRestOk += 1;
+            convAdded += convStat.added;
+            return;
+          }
+          // REST 对话接口不可用时，回退至 GraphQL TweetDetail（按 Recency 最新回复排序）
+          const usedGqlCursors = new Set();
+          let cursor = '';
+          for (let page = 0; page < 2; page += 1) {
+            const vars = {
+              focalTweetId: String(rootId),
+              with_rux_injections: false,
+              rankingMode: 'Recency',
+              includePromotedContent: false,
+              withCommunity: true,
+              withQuickPromoteEligibilityTweetFields: false,
+              withBirdwatchNotes: false,
+              withVoice: true,
+            };
+            if (cursor) {
+              vars.cursor = cursor;
+              vars.referrer = 'tweet';
+            }
+            const gqlDetail = await callXGraphQLQuery('TweetDetail', vars, headers);
+            if (!gqlDetail.ok || !gqlDetail.data) break;
+            anySourceSucceeded = true;
+            if (page === 0) {
+              convGqlOk += 1;
+              if (!trace.graphqlUsed.includes('TweetDetail')) trace.graphqlUsed.push('TweetDetail');
+            }
+            const stats = collectXTweetsFromGraphQL(gqlDetail.data, tweetsMap, usersMap, 'conversation');
+            convAdded += stats.addedCount;
+            const nextCursors = extractXCursors(gqlDetail.data, CONV_CURSOR_TYPES);
+            const next = nextCursors.find((c) => !usedGqlCursors.has(c.value));
+            if (!next) break;
+            usedGqlCursors.add(next.value);
+            cursor = next.value;
+          }
+        }),
+      );
+    }
+    trace.sources.conversations = { restOk: convRestOk, gqlOk: convGqlOk, added: convAdded };
+  }
+
+  if (!anySourceSucceeded) {
+    appendDebugLog('warn', 'x', 'x.fetch_trace', { ...trace, failed: lastFail || 'all_sources_failed' });
     throw new Error(\`拉取 X 收到的回复失败（\${lastFail || '请确认已登录 x.com 后重试'}）\`);
   }
 
-  const tweets = data?.globalObjects?.tweets || {};
-  const users = data?.globalObjects?.users || {};
-  if (session.selfUserId && users[session.selfUserId]?.screen_name && typeof onSelfHandle === 'function') {
-    onSelfHandle(String(users[session.selfUserId].screen_name).trim());
-  }
-  const cutoffMs = Date.now() - Math.max(1, windowHours) * 3600 * 1000;
   const items = [];
+  const rejectSummary = {
+    no_id: 0,
+    not_reply: 0,
+    self_tweet: 0,
+    too_old: 0,
+    empty_text: 0,
+    profile_non_reply_to_self: 0,
+  };
 
-  for (const tw of Object.values(tweets)) {
+  for (const tw of tweetsMap.values()) {
     const id = String(tw.id_str || '').trim();
-    if (!id) continue;
-    // 只收集回复（Hide reply 只能用于回复自己推文的评论）
-    if (!tw.in_reply_to_status_id_str) continue;
-    if (session.selfUserId && tw.user_id_str === session.selfUserId) continue;
+    if (!id) {
+      rejectSummary.no_id += 1;
+      continue;
+    }
+    // 只收集回复（Hide reply 只能用于回复自己推文及其对话串中的评论）
+    if (!tw.in_reply_to_status_id_str) {
+      rejectSummary.not_reply += 1;
+      continue;
+    }
+    if (session.selfUserId && tw.user_id_str === session.selfUserId) {
+      rejectSummary.self_tweet += 1;
+      continue;
+    }
+    const cameOnlyFromProfile = tw.sources.size === 1 && tw.sources.has('profile');
+    if (
+      cameOnlyFromProfile &&
+      tw.in_reply_to_user_id_str !== session.selfUserId &&
+      !ownTweetIds.has(tw.conversation_id_str) &&
+      !ownTweetIds.has(tw.in_reply_to_status_id_str)
+    ) {
+      rejectSummary.profile_non_reply_to_self += 1;
+      continue;
+    }
 
     const createdMs = tw.created_at ? Date.parse(tw.created_at) : Date.now();
-    if (Number.isFinite(createdMs) && createdMs < cutoffMs) continue;
+    if (Number.isFinite(createdMs) && createdMs < cutoffMs) {
+      rejectSummary.too_old += 1;
+      continue;
+    }
 
-    const text = stripHtml(tw.full_text || tw.text || '');
-    if (!text) continue;
+    const text = stripHtml(tw.full_text || '');
+    if (!text) {
+      rejectSummary.empty_text += 1;
+      continue;
+    }
 
-    const author = tw.user_id_str ? users[tw.user_id_str] : null;
+    const author = tw.user_id_str ? usersMap.get(tw.user_id_str) : null;
     const parentId = String(tw.in_reply_to_status_id_str || '').trim();
-    const parent = parentId ? tweets[parentId] : null;
-    const parentAuthor = parent?.user_id_str ? users[parent.user_id_str] : null;
+    const convoId = String(tw.conversation_id_str || '').trim();
+    const rootTweet = convoId ? tweetsMap.get(convoId) : null;
+    const directParent = parentId ? tweetsMap.get(parentId) : null;
+    const parent = directParent || rootTweet;
+    const parentAuthor = parent?.user_id_str ? usersMap.get(parent.user_id_str) : null;
+    const rootAuthor = rootTweet?.user_id_str ? usersMap.get(rootTweet.user_id_str) : null;
     const authorHandle = String(author?.screen_name || '').trim().replace(/^@/, '');
-    const parentHandle = String(parentAuthor?.screen_name || tw.in_reply_to_screen_name || '')
+    const useRootForLink = Boolean(convoId && ownTweetIds.has(convoId));
+    const linkTargetId = useRootForLink ? convoId : parentId;
+    const linkHandle = String(
+      useRootForLink
+        ? rootAuthor?.screen_name || selfHandle || parentAuthor?.screen_name || tw.in_reply_to_screen_name || ''
+        : parentAuthor?.screen_name || tw.in_reply_to_screen_name || '',
+    )
       .trim()
       .replace(/^@/, '');
     const commentUrl = authorHandle
       ? \`https://x.com/\${encodeURIComponent(authorHandle)}/status/\${encodeURIComponent(id)}\`
       : \`https://x.com/i/web/status/\${encodeURIComponent(id)}\`;
-    const postUrl = parentId
-      ? parentHandle
-        ? \`https://x.com/\${encodeURIComponent(parentHandle)}/status/\${encodeURIComponent(parentId)}\`
-        : \`https://x.com/i/web/status/\${encodeURIComponent(parentId)}\`
+    const postUrl = linkTargetId
+      ? linkHandle
+        ? \`https://x.com/\${encodeURIComponent(linkHandle)}/status/\${encodeURIComponent(linkTargetId)}\`
+        : \`https://x.com/i/web/status/\${encodeURIComponent(linkTargetId)}\`
       : '';
     items.push({
       id,
@@ -1337,8 +1978,8 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle) {
       authorUid: String(tw.user_id_str || ''),
       text,
       postExcerpt:
-        stripHtml(parent?.full_text || parent?.text || '').slice(0, 140) ||
-        \`回复推文 #\${tw.in_reply_to_status_id_str}\`,
+        stripHtml((useRootForLink ? rootTweet?.full_text : '') || parent?.full_text || '').slice(0, 140) ||
+        \`回复推文 #\${linkTargetId || tw.in_reply_to_status_id_str}\`,
       postUrl,
       commentUrl,
       createdAt: Number.isFinite(createdMs)
@@ -1347,6 +1988,13 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle) {
       sourceLabel: 'X Replies',
     });
   }
+
+  appendDebugLog('info', 'x', 'x.fetch_trace', {
+    ...trace,
+    totalRawTweets: tweetsMap.size,
+    rejectSummary,
+    extractedCount: items.length,
+  });
 
   return items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
@@ -1366,15 +2014,18 @@ async function hideXReply(tweetId) {
     'x-twitter-active-user': 'yes',
   };
 
+  const moderateQueryId = xGraphqlCache.ops?.ModerateTweet?.queryId || X_MODERATE_TWEET_QUERY_ID;
+  const moderateUrl = \`https://x.com/i/api/graphql/\${encodeURIComponent(moderateQueryId)}/ModerateTweet\`;
+
   const res = await fetchJsonWithTimeout(
-    X_MODERATE_TWEET_URL,
+    moderateUrl,
     {
       method: 'POST',
       credentials: 'include',
       headers,
       body: JSON.stringify({
         variables: { tweetId: String(tweetId) },
-        queryId: X_MODERATE_TWEET_QUERY_ID,
+        queryId: moderateQueryId,
       }),
     },
     10000,
@@ -3676,11 +4327,15 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
           if (platform === 'weibo') {
             list = await fetchWeiboReceivedComments(settings.recentWindowHours);
           } else if (platform === 'x') {
-            list = await fetchXReceivedReplies(settings.recentWindowHours, (handle) => {
-              if (handle) {
-                state.selfAccounts.x = { ...(state.selfAccounts.x || {}), name: handle };
-              }
-            });
+            list = await fetchXReceivedReplies(
+              settings.recentWindowHours,
+              (handle) => {
+                if (handle) {
+                  state.selfAccounts.x = { ...(state.selfAccounts.x || {}), name: handle };
+                }
+              },
+              state.selfAccounts.x,
+            );
           } else if (platform === 'jike') {
             list = await fetchJikeReceivedComments(
               settings.recentWindowHours,
@@ -3708,6 +4363,7 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
     const seenSet = new Set(state.seenIds);
     const queueMap = new Map(state.queue.map((item) => [queueKey(item.platform, item.id), item]));
     const newlyAdded = [];
+    const newlyAddedKeys = new Set();
 
     function isMalformedLegacyThreadsItem(item) {
       return Boolean(
@@ -3748,6 +4404,7 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
           seenSet.add(key);
         } else if (!seenSet.has(key)) {
           newlyAdded.push(queuedItem);
+          newlyAddedKeys.add(key);
         }
       } else if (
         isMalformedLegacyThreadsItem(existing) &&
@@ -3763,52 +4420,121 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
           seenSet.add(key);
         } else {
           newlyAdded.push(upgradedItem);
+          newlyAddedKeys.add(key);
         }
       }
     }
 
-    const activeProviderCfg = getActiveProviderConfig(settings);
-    const isFirstAutoBaseline = !state.baselineInitialized && !force;
-    if (isFirstAutoBaseline) {
-      for (const c of newlyAdded) seenSet.add(queueKey(c.platform, c.id));
-    } else if (autoScan && activeProviderCfg.apiKey && newlyAdded.length > 0) {
-      for (const item of newlyAdded.slice(0, 15)) {
-        seenSet.add(queueKey(item.platform, item.id));
-        try {
-          await evaluateAndApplySingle(item, state);
-        } catch (err) {
-          item.status = 'error';
-          item.errorMessage = err instanceof Error ? err.message : String(err);
-          appendDebugLog('error', 'poll', 'poll.item_err', {
-            platform: item.platform,
-            error: item.errorMessage,
-          });
-        }
+    // 同步将队列中遗留的本人待检评论标记为白名单
+    for (const [key, item] of queueMap.entries()) {
+      if (item.status === 'pending' && isSelfAccount(item, settings, state.selfAccounts)) {
+        item.status = 'whitelisted';
+        seenSet.add(key);
       }
     }
-
-    const nextQueue = Array.from(queueMap.values())
-      .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0))
-      .slice(0, 250);
 
     const errMsgs = Object.values(platformErrors).filter(Boolean);
-    await chrome.storage.local.set({
-      queue: nextQueue,
-      seenIds: Array.from(seenSet).slice(-1000),
-      logs: state.logs,
-      offenderHistory: state.offenderHistory,
-      stats: state.stats,
-      platformAuth: state.platformAuth,
-      selfAccounts: state.selfAccounts,
-      platformErrors,
-      lastCheckAt: new Date().toISOString(),
-      lastError: errMsgs.length > 0 ? errMsgs.join('；') : null,
-      baselineInitialized: true,
-    });
+    const buildSortedQueue = () =>
+      Array.from(queueMap.values())
+        .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0))
+        .slice(0, 250);
+
+    const persistPollState = async () => {
+      await chrome.storage.local.set({
+        queue: buildSortedQueue(),
+        seenIds: Array.from(seenSet).slice(-1000),
+        logs: state.logs,
+        offenderHistory: state.offenderHistory,
+        stats: state.stats,
+        platformAuth: state.platformAuth,
+        selfAccounts: state.selfAccounts,
+        platformErrors,
+        lastCheckAt: new Date().toISOString(),
+        lastError: errMsgs.length > 0 ? errMsgs.join('；') : null,
+        baselineInitialized: true,
+      });
+    };
+
+    // 先落盘刚拉取的队列，避免后续 AI 批检耗时较长或 SW 休眠导致拉取结果丢失
+    await persistPollState();
+
+    const activeProviderCfg = getActiveProviderConfig(settings);
+    const allPendingCandidates = Array.from(queueMap.values())
+      .filter((item) => item.status === 'pending' && Boolean(settings.platforms?.[item.platform]?.enabled))
+      .sort((a, b) => {
+        const aNew = newlyAddedKeys.has(queueKey(a.platform, a.id)) ? 1 : 0;
+        const bNew = newlyAddedKeys.has(queueKey(b.platform, b.id)) ? 1 : 0;
+        if (bNew !== aNew) return bNew - aNew;
+        return Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0);
+      });
+
+    let scannedCount = 0;
+    let scanErrorCount = 0;
+
+    if (autoScan) {
+      if (!activeProviderCfg.apiKey) {
+        if (allPendingCandidates.length > 0) {
+          appendDebugLog('info', 'poll', 'poll.scan_skipped', {
+            reason: 'no_api_key',
+            pendingCount: allPendingCandidates.length,
+          });
+        }
+      } else if (allPendingCandidates.length > 0) {
+        const AUTO_SCAN_BATCH_LIMIT = 20;
+        const AUTO_SCAN_CONCURRENCY = 3;
+        const scanBatch = allPendingCandidates.slice(0, AUTO_SCAN_BATCH_LIMIT);
+        const scanStartedAt = Date.now();
+        appendDebugLog('info', 'poll', 'poll.scan_start', {
+          provider: activeProviderCfg.providerId,
+          pendingTotal: allPendingCandidates.length,
+          newlyAddedCount: newlyAdded.length,
+          batchSize: scanBatch.length,
+        });
+
+        for (let i = 0; i < scanBatch.length; i += AUTO_SCAN_CONCURRENCY) {
+          const chunk = scanBatch.slice(i, i + AUTO_SCAN_CONCURRENCY);
+          await Promise.all(
+            chunk.map(async (item) => {
+              seenSet.add(queueKey(item.platform, item.id));
+              try {
+                await evaluateAndApplySingle(item, state);
+                scannedCount += 1;
+              } catch (err) {
+                item.status = 'error';
+                item.errorMessage = err instanceof Error ? err.message : String(err);
+                scanErrorCount += 1;
+                appendDebugLog('error', 'poll', 'poll.item_err', {
+                  platform: item.platform,
+                  error: item.errorMessage,
+                });
+              }
+            }),
+          );
+          await persistPollState();
+        }
+
+        const remainingPendingCount = Array.from(queueMap.values()).filter(
+          (item) => item.status === 'pending' && Boolean(settings.platforms?.[item.platform]?.enabled),
+        ).length;
+        appendDebugLog(
+          'info',
+          'poll',
+          'poll.scan_done',
+          {
+            scannedCount,
+            errorCount: scanErrorCount,
+            remainingPendingCount,
+          },
+          Date.now() - scanStartedAt,
+        );
+      }
+    }
 
     appendDebugLog('info', 'poll', 'poll.done', {
       pulledCount: fetchedAll.length,
       newCount: newlyAdded.length,
+      scannedCount,
+      scanErrorCount,
       errorCount: errMsgs.length,
     }, Date.now() - startedAt);
 
@@ -3816,6 +4542,7 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
       ok: true,
       pulledCount: fetchedAll.length,
       newCount: newlyAdded.length,
+      scannedCount,
       platformErrors,
     };
   })();
@@ -4098,24 +4825,30 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const seenSet = new Set(state.seenIds);
         let processed = 0;
         let failed = 0;
-        for (const item of pending.slice(0, 20)) {
-          try {
-            await evaluateAndApplySingle(item, state);
-            seenSet.add(queueKey(item.platform, item.id));
-            processed += 1;
-          } catch (err) {
-            item.status = 'error';
-            item.errorMessage = err instanceof Error ? err.message : String(err);
-            failed += 1;
-          }
+        const batch = pending.slice(0, 30);
+        for (let i = 0; i < batch.length; i += 3) {
+          const chunk = batch.slice(i, i + 3);
+          await Promise.all(
+            chunk.map(async (item) => {
+              try {
+                await evaluateAndApplySingle(item, state);
+                seenSet.add(queueKey(item.platform, item.id));
+                processed += 1;
+              } catch (err) {
+                item.status = 'error';
+                item.errorMessage = err instanceof Error ? err.message : String(err);
+                failed += 1;
+              }
+            }),
+          );
+          await chrome.storage.local.set({
+            queue: state.queue,
+            logs: state.logs,
+            offenderHistory: state.offenderHistory,
+            stats: state.stats,
+            seenIds: Array.from(seenSet).slice(-1000),
+          });
         }
-        await chrome.storage.local.set({
-          queue: state.queue,
-          logs: state.logs,
-          offenderHistory: state.offenderHistory,
-          stats: state.stats,
-          seenIds: Array.from(seenSet).slice(-1000),
-        });
         appendDebugLog('info', 'scan', 'scan.batch_done', { processed, failed }, Date.now() - msgStartedAt);
         sendResponse({ ok: true, processed });
         return;
@@ -4331,7 +5064,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           storagePatch.onboardingCompleted = message.onboardingCompleted;
         }
         await chrome.storage.local.set(storagePatch);
-        await scheduleAlarm(next.pollIntervalMinutes);
+        const turnedOnWithKey = !state.settings.enabled && Boolean(next.enabled) && Boolean(next.apiKey);
+        await scheduleAlarm(next.pollIntervalMinutes, { runSoon: turnedOnWithKey });
         await appendDebugLog('info', 'settings', 'settings.updated', {
           enabled: next.enabled,
           debugMode: next.debugMode,
