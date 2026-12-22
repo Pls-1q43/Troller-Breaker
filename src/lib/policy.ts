@@ -265,17 +265,28 @@ export function clampThreshold(value: number): number {
   return Math.min(0.95, Math.max(0.1, Math.round(value * 100) / 100));
 }
 
+export function buildNormalizedWhitelistSet(
+  whitelistUsers: readonly string[] | Set<string>,
+): Set<string> {
+  if (whitelistUsers instanceof Set) return whitelistUsers;
+  const normalized = new Set<string>();
+  for (const entry of whitelistUsers || []) {
+    const clean = entry.trim().replace(/^@/, '').toLowerCase();
+    if (clean) normalized.add(clean);
+  }
+  return normalized;
+}
+
 export function isUserWhitelisted(
   comment: Pick<WeiboCommentItem, 'authorName' | 'authorUid'>,
-  whitelistUsers: string[],
+  whitelistUsers: string[] | Set<string>,
 ): boolean {
-  const normalized = whitelistUsers
-    .map((entry) => entry.trim().replace(/^@/, '').toLowerCase())
-    .filter(Boolean);
-  if (normalized.length === 0) return false;
+  const normalized =
+    whitelistUsers instanceof Set ? whitelistUsers : buildNormalizedWhitelistSet(whitelistUsers);
+  if (normalized.size === 0) return false;
   const name = comment.authorName.trim().replace(/^@/, '').toLowerCase();
   const uid = comment.authorUid.trim().toLowerCase();
-  return normalized.includes(name) || (uid.length > 0 && normalized.includes(uid));
+  return (name.length > 0 && normalized.has(name)) || (uid.length > 0 && normalized.has(uid));
 }
 
 /**
@@ -1216,6 +1227,8 @@ export function buildPotentialTrollList(
     }
   >();
 
+  const whitelistSet = buildNormalizedWhitelistSet(policy.whitelistUsers);
+
   for (const item of records) {
     if (!isMaliciousOffenseStatus(item.status)) continue;
     const platform: PlatformId = isValidPlatformId(item.platform) ? item.platform : 'weibo';
@@ -1223,7 +1236,7 @@ export function buildPotentialTrollList(
     // 排除博主本人与白名单用户
     if (
       isSelfAccountComment({ authorName: item.authorName, authorUid: item.authorUid, platform }, policy) ||
-      isUserWhitelisted({ authorName: item.authorName, authorUid: item.authorUid }, policy.whitelistUsers)
+      isUserWhitelisted({ authorName: item.authorName, authorUid: item.authorUid }, whitelistSet)
     ) {
       continue;
     }

@@ -10,6 +10,7 @@ import {
   POTENTIAL_TROLL_MIN_EXCLUSIVE,
   buildAuditCsv,
   buildConsoleDiagnosticReport,
+  buildNormalizedWhitelistSet,
   buildPotentialTrollList,
   buildPotentialTrollsCsv,
   chunkArray,
@@ -772,6 +773,112 @@ test('Gemini Decision defaults to Decision 2 and falls back to Decision 1 on quo
   assert.equal(shouldFallbackGeminiDecisionModel(429, 'Too many requests'), true);
   assert.equal(shouldFallbackGeminiDecisionModel(404, 'models/gemini-decision-2 is not found', 'NOT_FOUND'), true);
   assert.equal(shouldFallbackGeminiDecisionModel(401, 'API key not valid', 'INVALID_ARGUMENT'), false);
+});
+
+test('buildNormalizedWhitelistSet and isUserWhitelisted preserve exact normalization with arrays and Sets', () => {
+  const rawWhitelist = ['  @Alice_Dev  ', '', '   ', 'UID_9900', '@Bob'];
+  const set = buildNormalizedWhitelistSet(rawWhitelist);
+  assert.deepEqual(Array.from(set).sort(), ['alice_dev', 'bob', 'uid_9900']);
+  assert.equal(buildNormalizedWhitelistSet(set), set, 'Passing a Set should return it without rebuilding');
+
+  const cases: Array<{ comment: { authorName: string; authorUid: string }; expected: boolean }> = [
+    { comment: { authorName: '@alice_dev', authorUid: '' }, expected: true },
+    { comment: { authorName: '  ALICE_DEV ', authorUid: '123' }, expected: true },
+    { comment: { authorName: 'OtherUser', authorUid: '  uid_9900 ' }, expected: true },
+    { comment: { authorName: 'Bob', authorUid: '' }, expected: true },
+    { comment: { authorName: '', authorUid: '' }, expected: false },
+    { comment: { authorName: 'Stranger', authorUid: '7777' }, expected: false },
+  ];
+
+  for (const { comment, expected } of cases) {
+    assert.equal(isUserWhitelisted(comment, rawWhitelist), expected);
+    assert.equal(isUserWhitelisted(comment, set), expected);
+  }
+});
+
+test('buildPotentialTrollList uses prebuilt whitelist Set and outperforms naive O(H*W) scan on 2000 records x 200 whitelist', () => {
+  const whitelistUsers = Array.from({ length: 200 }, (_, i) => `  @SafeFriend_${i}  `);
+  const records: WeiboCommentItem[] = Array.from({ length: 2000 }, (_, i) => {
+    const isSafe = i % 10 === 0;
+    const authorIndex = isSafe ? (i / 10) % 200 : i % 300;
+    return {
+      id: `rec_${i}`,
+      platform: i % 2 === 0 ? 'weibo' : 'x',
+      authorName: isSafe ? `SafeFriend_${authorIndex}` : `TrollAuthor_${authorIndex}`,
+      authorUid: isSafe ? `safe_uid_${authorIndex}` : `troll_uid_${authorIndex}`,
+      text: `malicious comment #${i}`,
+      postExcerpt: 'demo post',
+      sourceLabel: '评论',
+      createdAt: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString(),
+      status: i % 3 === 0 ? 'deleted' : 'hidden',
+      decision: {
+        isUnfriendlyProb: 0.91,
+        noulConfidence: 0.9,
+        category: 'insult_abuse',
+        categoryConfidence: 0.88,
+        hostilityScore: 2.3,
+        hostilityConfidence: 0.85,
+        categoryProbabilities: {
+          friendly: 0.05,
+          nitpicking: 0.02,
+          rhetorical_attack: 0.01,
+          provocation: 0.01,
+          insult_abuse: 0.9,
+          sarcasm_mockery: 0.01,
+          other: 0,
+        },
+        hostilityProbabilities: { '0': 0.02, '1': 0.08, '2': 0.5, '3': 0.4 },
+        hostilityLegend: {},
+        latencyMs: 50,
+        outputTokens: 0,
+        model: 'gemini-decision-2',
+        evaluatedAt: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString(),
+      },
+    };
+  });
+
+  const policy = {
+    autoWhitelistSelf: true,
+    selfAccounts: DEFAULT_POLICY_CONFIG.selfAccounts,
+    whitelistUsers,
+  };
+
+  // Naive O(H * W) whitelist check reference across the same 2000 records
+  const naiveStart = performance.now();
+  let naiveWhitelistedCount = 0;
+  for (const item of records) {
+    const normalized = whitelistUsers
+      .map((entry) => entry.trim().replace(/^@/, '').toLowerCase())
+      .filter(Boolean);
+    const name = item.authorName.trim().replace(/^@/, '').toLowerCase();
+    const uid = item.authorUid.trim().toLowerCase();
+    if (normalized.includes(name) || (uid.length > 0 && normalized.includes(uid))) {
+      naiveWhitelistedCount += 1;
+    }
+  }
+  const naiveMs = performance.now() - naiveStart;
+
+  const optStart = performance.now();
+  const trolls = buildPotentialTrollList(records, policy);
+  const optMs = performance.now() - optStart;
+
+  console.log(
+    `[benchmark:policy.buildPotentialTrollList] 2000x200 naiveWhitelistOnly=${naiveMs.toFixed(2)}ms | buildPotentialTrollList=${optMs.toFixed(2)}ms | speedup=${(naiveMs / Math.max(optMs, 0.01)).toFixed(1)}x`,
+  );
+
+  assert.equal(naiveWhitelistedCount, 200);
+  assert.ok(trolls.length > 0);
+  for (const t of trolls) {
+    assert.equal(
+      t.authorName.startsWith('SafeFriend_'),
+      false,
+      'Whitelisted authors must be excluded from potential trolls',
+    );
+  }
+  assert.ok(
+    optMs < naiveMs,
+    `Expected optimized buildPotentialTrollList (${optMs.toFixed(2)}ms) to be faster than naive O(H*W) scan (${naiveMs.toFixed(2)}ms)`,
+  );
 });
 
 
