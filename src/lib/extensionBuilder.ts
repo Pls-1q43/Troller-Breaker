@@ -4306,18 +4306,40 @@ function isSelfAccount(comment, settings, selfAccounts) {
   return false;
 }
 
-function isWhitelisted(comment, whitelistUsers) {
-  const list = (whitelistUsers || []).map((u) => String(u).trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
-  if (list.length === 0) return false;
-  const name = String(comment.authorName || '').trim().replace(/^@/, '').toLowerCase();
-  const uid = String(comment.authorUid || '').trim().toLowerCase();
-  return list.includes(name) || (uid && list.includes(uid));
+function buildWhitelistSet(whitelistUsers) {
+  if (whitelistUsers instanceof Set) return whitelistUsers;
+  const set = new Set();
+  if (!Array.isArray(whitelistUsers)) return set;
+  for (const u of whitelistUsers) {
+    const normalized = String(u).trim().replace(/^@/, '').toLowerCase();
+    if (normalized) set.add(normalized);
+  }
+  return set;
 }
 
-function evaluatePolicy(comment, decision, settings, selfAccounts) {
+function isWhitelisted(comment, whitelistUsers) {
+  const set = whitelistUsers instanceof Set ? whitelistUsers : buildWhitelistSet(whitelistUsers);
+  if (set.size === 0) return false;
+  const name = String(comment.authorName || '').trim().replace(/^@/, '').toLowerCase();
+  const uid = String(comment.authorUid || '').trim().toLowerCase();
+  return Boolean((name && set.has(name)) || (uid && set.has(uid)));
+}
+
+function evaluatePolicy(comment, decision, settings, selfAccounts, whitelistHint) {
   const platform = comment.platform || 'weibo';
-  if (isSelfAccount(comment, settings, selfAccounts) || isWhitelisted(comment, settings.whitelistUsers)) {
-    return { actionStatus: 'whitelisted', enforce: 'none' };
+  const skipWhitelistCheck = Boolean(
+    whitelistHint && typeof whitelistHint === 'object' && !(whitelistHint instanceof Set) && whitelistHint.skipWhitelistCheck,
+  );
+  if (!skipWhitelistCheck) {
+    const whitelistSource =
+      whitelistHint instanceof Set
+        ? whitelistHint
+        : whitelistHint && typeof whitelistHint === 'object' && whitelistHint.whitelistSet instanceof Set
+          ? whitelistHint.whitelistSet
+          : settings.whitelistUsers;
+    if (isSelfAccount(comment, settings, selfAccounts) || isWhitelisted(comment, whitelistSource)) {
+      return { actionStatus: 'whitelisted', enforce: 'none' };
+    }
   }
   const threshold = Math.min(0.95, Math.max(0.1, Number(settings.unfriendlyThreshold) || 0.72));
   const minHostility = Math.min(3, Math.max(0, Number(settings.minHostilityScore) || 1.25));
@@ -4372,14 +4394,11 @@ function isMaliciousOffenseStatus(status) {
   );
 }
 
-function recordOffenderHit(history, item, status, decision) {
-  if (!isMaliciousOffenseStatus(status)) return history;
+function createOffenderHitRecord(item, status, decision) {
   const plat = item.platform || 'weibo';
   const cid = String(item.id || '').trim();
-  if (!cid) return history;
-  const key = queueKey(plat, cid);
-  const next = Array.isArray(history) ? history.filter((h) => queueKey(h.platform, h.id) !== key) : [];
-  next.unshift({
+  if (!cid) return null;
+  return {
     id: cid,
     platform: plat,
     authorName: String(item.authorName || '未知用户').trim(),
@@ -4388,8 +4407,53 @@ function recordOffenderHit(history, item, status, decision) {
     text: String(item.text || '').slice(0, 200),
     time: decision?.evaluatedAt || item.createdAt || new Date().toISOString(),
     unfriendlyProb: typeof decision?.isUnfriendlyProb === 'number' ? decision.isUnfriendlyProb : null,
-  });
-  return next.slice(0, 2000);
+  };
+}
+
+function recordOffenderHit(history, item, status, decision) {
+  if (!isMaliciousOffenseStatus(status)) return history;
+  const entry = createOffenderHitRecord(item, status, decision);
+  if (!entry) return history;
+  const key = queueKey(entry.platform, entry.id);
+  const target = Array.isArray(history) ? history : [];
+  const existingIdx = target.findIndex((h) => queueKey(h.platform, h.id) === key);
+  if (existingIdx !== -1) {
+    target.splice(existingIdx, 1);
+  }
+  target.unshift(entry);
+  if (target.length > 2000) {
+    target.length = 2000;
+  }
+  return target;
+}
+
+function recordOffenderHitsBatch(history, hits) {
+  if (!Array.isArray(hits) || hits.length === 0) return history;
+  const latestByKey = new Map();
+  for (const hit of hits) {
+    if (!hit || !isMaliciousOffenseStatus(hit.status)) continue;
+    const entry = createOffenderHitRecord(hit.item, hit.status, hit.decision);
+    if (!entry) continue;
+    const key = queueKey(entry.platform, entry.id);
+    if (latestByKey.has(key)) latestByKey.delete(key);
+    latestByKey.set(key, entry);
+  }
+  if (latestByKey.size === 0) return history;
+  const next = Array.from(latestByKey.values()).reverse();
+  if (Array.isArray(history)) {
+    for (const existing of history) {
+      if (next.length >= 2000) break;
+      if (!existing) continue;
+      const key = queueKey(existing.platform, existing.id);
+      if (!latestByKey.has(key)) {
+        next.push(existing);
+      }
+    }
+  }
+  if (next.length > 2000) {
+    next.length = 2000;
+  }
+  return next;
 }
 
 function computePotentialTrolls(history, settings, selfAccounts) {
@@ -4400,9 +4464,10 @@ function computePotentialTrolls(history, settings, selfAccounts) {
     if (!deduped.has(key)) deduped.set(key, rec);
   }
 
+  const whitelistSet = buildWhitelistSet(settings?.whitelistUsers);
   const buckets = new Map();
   for (const rec of deduped.values()) {
-    if (isSelfAccount(rec, settings, selfAccounts) || isWhitelisted(rec, settings?.whitelistUsers)) {
+    if (isSelfAccount(rec, settings, selfAccounts) || isWhitelisted(rec, whitelistSet)) {
       continue;
     }
     const plat = rec.platform || 'weibo';
@@ -4538,11 +4603,8 @@ function applyMutationDeltaToState(state, delta, options = {}) {
   }
 
   if (Array.isArray(delta.offenderHits) && delta.offenderHits.length > 0) {
-    let nextHistory = Array.isArray(state.offenderHistory) ? state.offenderHistory : [];
-    for (const hit of delta.offenderHits) {
-      nextHistory = recordOffenderHit(nextHistory, hit.item, hit.status, hit.decision);
-    }
-    patch.offenderHistory = nextHistory;
+    const baseHistory = Array.isArray(state.offenderHistory) ? state.offenderHistory : [];
+    patch.offenderHistory = recordOffenderHitsBatch(baseHistory, delta.offenderHits);
   }
 
   if (delta.statDeltas) {
@@ -4609,7 +4671,7 @@ async function evaluateItemForDelta(item, snapshot) {
     item,
     settings,
   );
-  const verdict = evaluatePolicy(item, decision, settings, selfAccounts);
+  const verdict = evaluatePolicy(item, decision, settings, selfAccounts, { skipWhitelistCheck: true });
   let finalStatus = verdict.actionStatus;
   const statDelta = { scanned: 1 };
 
@@ -5417,10 +5479,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           const platformLanes = new Map();
           const seenChunkKeys = new Set();
 
+          const queueByKey = new Map();
+          const queueById = new Map();
+          for (const q of freshChunkState.queue || []) {
+            const qk = queueKey(q.platform, q.id);
+            if (!queueByKey.has(qk)) queueByKey.set(qk, q);
+            const qid = String(q.id);
+            if (!queueById.has(qid)) queueById.set(qid, q);
+          }
+
           for (const reqItem of chunk) {
-            const item = freshChunkState.queue.find(
-              (q) => q.id === String(reqItem.id) && (!reqItem.platform || q.platform === reqItem.platform),
-            );
+            const item = reqItem.platform
+              ? queueByKey.get(queueKey(reqItem.platform, reqItem.id))
+              : queueById.get(String(reqItem.id));
             if (
               !item ||
               item.status === 'deleted' ||
@@ -5545,7 +5616,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           comment,
           state.settings,
         );
-        const verdict = evaluatePolicy(comment, decision, state.settings, state.selfAccounts);
+        const verdict = evaluatePolicy(comment, decision, state.settings, state.selfAccounts, { skipWhitelistCheck: true });
         sendResponse({ ok: true, decision, verdict, platform });
         return;
       }
@@ -6604,6 +6675,23 @@ if (typeof requestAnimationFrame === 'function') {
                 </table>
               </div>
               <div id="logsEmpty" class="empty-state" data-i18n="logsEmpty" hidden>暂无符合条件的处理日志。</div>
+              <div id="logsPaginationBar" class="pagination-bar" hidden>
+                <div class="pagination-left">
+                  <span id="logsPageSummary" class="hint-text mono"></span>
+                </div>
+                <div class="pagination-controls">
+                  <label class="pagination-size-wrap">
+                    <span data-i18n="pageSizeLabel">每页</span>
+                    <select id="logsPageSizeSelect" class="page-size-select">
+                      <option value="20">20</option>
+                      <option value="50" selected>50</option>
+                      <option value="100">100</option>
+                    </select>
+                  </label>
+                  <button id="logsPrevPageBtn" type="button" class="btn btn-outline btn-sm" data-i18n="pagePrev">上一页</button>
+                  <button id="logsNextPageBtn" type="button" class="btn btn-outline btn-sm" data-i18n="pageNext">下一页</button>
+                </div>
+              </div>
             </div>
           </section>
 
@@ -7761,6 +7849,8 @@ let trollSearchQuery = '';
 let logStatusFilter = 'all';
 let logPlatformFilter = 'all';
 let logSearchQuery = '';
+let logPage = 1;
+let logPageSize = 50;
 let selectedKeys = new Set();
 let editingProviderId = 'gemini';
 let providerDraft = {
@@ -7776,6 +7866,17 @@ let pendingFriendlyConfirm = null;
 
 function T(key, vars) {
   return globalThis.CG_I18N.t(currentLang, key, vars);
+}
+
+function debounce(fn, delayMs) {
+  let timer = null;
+  return function (...args) {
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      fn.apply(this, args);
+    }, delayMs);
+  };
 }
 
 function safeHttpUrl(raw) {
@@ -8011,11 +8112,18 @@ function renderSidebarAndKpis() {
   document.getElementById('sidebarAuthStatus').textContent = authSummary;
   document.getElementById('sidebarKeyStatus').textContent = hasKey ? T('sidebarKeyYes') : T('sidebarKeyNo');
 
-  const pendingCount = queue.filter((c) => c.status === 'pending' || c.status === 'error').length;
-  const deletedCount = queue.filter((c) => c.status === 'deleted').length;
-  const hiddenCount = queue.filter((c) => c.status === 'hidden').length;
-  const collapsedCount = queue.filter((c) => c.status === 'collapsed').length;
-  const flaggedCount = queue.filter((c) => c.status === 'dry_run_flagged').length;
+  let pendingCount = 0;
+  let deletedCount = 0;
+  let hiddenCount = 0;
+  let collapsedCount = 0;
+  let flaggedCount = 0;
+  for (const c of queue) {
+    if (c.status === 'pending' || c.status === 'error') pendingCount += 1;
+    else if (c.status === 'deleted') deletedCount += 1;
+    else if (c.status === 'hidden') hiddenCount += 1;
+    else if (c.status === 'collapsed') collapsedCount += 1;
+    else if (c.status === 'dry_run_flagged') flaggedCount += 1;
+  }
 
   const totalDeleted = Math.max(stats.deleted || 0, deletedCount);
   const totalHidden = Math.max(stats.hidden || 0, hiddenCount);
@@ -8064,6 +8172,23 @@ function updateBulkBar(visibleItems) {
   }
 }
 
+function syncQueueSelectionDom(pageItems) {
+  const list = document.getElementById('queueList');
+  if (list) {
+    const rows = list.querySelectorAll('li[data-item-key]');
+    for (const row of rows) {
+      const key = row.getAttribute('data-item-key') || row.dataset?.itemKey || '';
+      const isSel = selectedKeys.has(key);
+      row.classList.toggle('selected', isSel);
+      const cb = row.querySelector('.row-checkbox');
+      if (cb && !cb.disabled) {
+        cb.checked = isSel;
+      }
+    }
+  }
+  updateBulkBar(pageItems);
+}
+
 function getPagedQueue(visible) {
   const total = visible.length;
   const totalPages = Math.max(1, Math.ceil(total / queuePageSize));
@@ -8107,6 +8232,9 @@ function renderQueue() {
   document.getElementById('queueNextPageBtn').disabled = page >= totalPages;
   document.getElementById('queuePageSizeSelect').value = String(queuePageSize);
 
+  const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : null;
+  const targetContainer = frag || list;
+
   for (const item of pageItems) {
     const plat = item.platform || 'weibo';
     const platMeta = getPlatformMeta(plat);
@@ -8116,6 +8244,8 @@ function renderQueue() {
     const isSelected = selectedKeys.has(key);
     const li = document.createElement('li');
     li.className = 'queue-row' + (isCleaned ? ' deleted' : '') + (isSelected ? ' selected' : '');
+    li.dataset.itemKey = key;
+    li.setAttribute('data-item-key', key);
 
     const left = document.createElement('div');
     left.className = 'row-left';
@@ -8128,7 +8258,8 @@ function renderQueue() {
     cb.addEventListener('change', () => {
       if (cb.checked) selectedKeys.add(key);
       else selectedKeys.delete(key);
-      renderQueue();
+      li.classList.toggle('selected', cb.checked);
+      updateBulkBar(pageItems);
     });
 
     const body = document.createElement('div');
@@ -8267,8 +8398,9 @@ function renderQueue() {
 
     li.appendChild(left);
     li.appendChild(actions);
-    list.appendChild(li);
+    targetContainer.appendChild(li);
   }
+  if (frag) list.appendChild(frag);
 }
 
 function buildTrollProfileUrl(entry) {
@@ -8316,6 +8448,9 @@ function renderTrolls() {
   const empty = document.getElementById('trollsEmpty');
   list.innerHTML = '';
   empty.hidden = filtered.length > 0;
+
+  const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : null;
+  const targetContainer = frag || list;
 
   for (const entry of filtered) {
     const platMeta = getPlatformMeta(entry.platform);
@@ -8412,14 +8547,15 @@ function renderTrolls() {
 
     li.appendChild(body);
     li.appendChild(actions);
-    list.appendChild(li);
+    targetContainer.appendChild(li);
   }
+  if (frag) list.appendChild(frag);
 }
 
-function renderLogs() {
+function getFilteredLogs() {
   const logs = appState?.logs || [];
   const q = logSearchQuery.trim().toLowerCase();
-  const filtered = logs.filter((item) => {
+  return logs.filter((item) => {
     const plat = item.platform || 'weibo';
     if (logPlatformFilter !== 'all' && plat !== logPlatformFilter) return false;
     if (logStatusFilter !== 'all' && item.action !== logStatusFilter) return false;
@@ -8429,13 +8565,51 @@ function renderLogs() {
       String(item.text || '').toLowerCase().includes(q)
     );
   });
+}
+
+function getPagedLogs(visible) {
+  const total = visible.length;
+  const totalPages = Math.max(1, Math.ceil(total / logPageSize));
+  if (logPage > totalPages) logPage = totalPages;
+  if (logPage < 1) logPage = 1;
+  const start = (logPage - 1) * logPageSize;
+  return {
+    pageItems: visible.slice(start, start + logPageSize),
+    page: logPage,
+    totalPages,
+    total,
+  };
+}
+
+function renderLogs() {
+  const filtered = getFilteredLogs();
+  const { pageItems, page, totalPages, total } = getPagedLogs(filtered);
 
   const tbody = document.getElementById('logsTableBody');
   const empty = document.getElementById('logsEmpty');
+  const paginationBar = document.getElementById('logsPaginationBar');
   tbody.innerHTML = '';
-  empty.hidden = filtered.length > 0;
+  empty.hidden = total > 0;
 
-  for (const row of filtered) {
+  if (total === 0) {
+    paginationBar.hidden = true;
+    return;
+  }
+
+  paginationBar.hidden = false;
+  document.getElementById('logsPageSummary').textContent = T('pageSummary', {
+    page,
+    totalPages,
+    total,
+  });
+  document.getElementById('logsPrevPageBtn').disabled = page <= 1;
+  document.getElementById('logsNextPageBtn').disabled = page >= totalPages;
+  document.getElementById('logsPageSizeSelect').value = String(logPageSize);
+
+  const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : null;
+  const targetContainer = frag || tbody;
+
+  for (const row of pageItems) {
     const platMeta = getPlatformMeta(row.platform || 'weibo');
     const st = getStatusMeta(row.action, row.platform || 'weibo');
     const tr = document.createElement('tr');
@@ -8449,8 +8623,9 @@ function renderLogs() {
       <td class="num mono">\${typeof row.hostilityScore === 'number' ? row.hostilityScore.toFixed(2) : '-'}</td>
       <td class="num \${st.cls}">\${escapeHtml(st.label)}</td>
     \`;
-    tbody.appendChild(tr);
+    targetContainer.appendChild(tr);
   }
+  if (frag) tbody.appendChild(frag);
 }
 
 function updateEndpointPreview() {
@@ -8712,7 +8887,7 @@ document.getElementById('selectAllCheckbox').addEventListener('change', (e) => {
   );
   if (e.target.checked) selectable.forEach((c) => selectedKeys.add(itemKey(c)));
   else selectable.forEach((c) => selectedKeys.delete(itemKey(c)));
-  renderQueue();
+  syncQueueSelectionDom(pageItems);
 });
 
 document.getElementById('selectUnfriendlyBtn').addEventListener('click', () => {
@@ -8727,12 +8902,14 @@ document.getElementById('selectUnfriendlyBtn').addEventListener('click', () => {
       selectedKeys.add(itemKey(item));
     }
   }
-  renderQueue();
+  const { pageItems } = getPagedQueue(getFilteredQueue());
+  syncQueueSelectionDom(pageItems);
 });
 
 document.getElementById('clearSelectionBtn').addEventListener('click', () => {
   selectedKeys.clear();
-  renderQueue();
+  const { pageItems } = getPagedQueue(getFilteredQueue());
+  syncQueueSelectionDom(pageItems);
 });
 
 function closeFriendlyModal() {
@@ -8874,12 +9051,18 @@ document.getElementById('batchDeleteBtn').addEventListener('click', async () => 
   if (selectedKeys.size === 0 || isBatchProcessing) return;
   const queue = appState?.queue || [];
   const threshold = appState?.settings?.unfriendlyThreshold || 0.72;
+  const queueByKey = new Map();
+  for (const q of queue) {
+    const qk = itemKey(q);
+    if (!queueByKey.has(qk)) queueByKey.set(qk, q);
+  }
   const allItems = Array.from(selectedKeys).map((k) => {
+    const found = queueByKey.get(k);
+    if (found) return found;
     const idx = k.indexOf(':');
     const platform = k.slice(0, idx);
     const id = k.slice(idx + 1);
-    const found = queue.find((q) => (q.platform || 'weibo') === platform && q.id === id);
-    return found || { platform, id, authorName: id, text: '', status: 'pending' };
+    return { platform, id, authorName: id, text: '', status: 'pending' };
   });
   const friendlyItems = allItems.filter((it) => isFriendlyQueueItem(it, threshold));
   if (friendlyItems.length > 0) {
@@ -8960,9 +9143,13 @@ document.getElementById('verifyForm').addEventListener('submit', async (e) => {
   \`;
 });
 
+const debouncedRenderTrolls = debounce(() => {
+  renderTrolls();
+}, 150);
+
 document.getElementById('trollSearchInput').addEventListener('input', (e) => {
   trollSearchQuery = e.target.value;
-  renderTrolls();
+  debouncedRenderTrolls();
 });
 
 document.querySelectorAll('#trollPlatformTabs .seg-tab').forEach((btn) => {
@@ -8997,9 +9184,35 @@ document.getElementById('exportTrollsCsvBtn').addEventListener('click', () => {
   a.click();
 });
 
+const debouncedRenderLogs = debounce(() => {
+  logPage = 1;
+  renderLogs();
+}, 150);
+
 document.getElementById('logSearchInput').addEventListener('input', (e) => {
   logSearchQuery = e.target.value;
+  debouncedRenderLogs();
+});
+
+document.getElementById('logsPageSizeSelect').addEventListener('change', (e) => {
+  logPageSize = Number(e.target.value) || 50;
+  logPage = 1;
   renderLogs();
+});
+
+document.getElementById('logsPrevPageBtn').addEventListener('click', () => {
+  if (logPage > 1) {
+    logPage -= 1;
+    renderLogs();
+  }
+});
+
+document.getElementById('logsNextPageBtn').addEventListener('click', () => {
+  const totalPages = Math.max(1, Math.ceil(getFilteredLogs().length / logPageSize));
+  if (logPage < totalPages) {
+    logPage += 1;
+    renderLogs();
+  }
 });
 
 document.querySelectorAll('#logPlatformTabs .seg-tab').forEach((btn) => {
@@ -9007,6 +9220,7 @@ document.querySelectorAll('#logPlatformTabs .seg-tab').forEach((btn) => {
     document.querySelectorAll('#logPlatformTabs .seg-tab').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     logPlatformFilter = btn.dataset.lplatform;
+    logPage = 1;
     renderLogs();
   });
 });
@@ -9016,6 +9230,7 @@ document.querySelectorAll('#logStatusTabs .seg-tab').forEach((btn) => {
     document.querySelectorAll('#logStatusTabs .seg-tab').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     logStatusFilter = btn.dataset.status;
+    logPage = 1;
     renderLogs();
   });
 });

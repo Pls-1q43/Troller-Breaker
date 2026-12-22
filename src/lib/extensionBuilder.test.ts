@@ -4472,3 +4472,561 @@ test('benchmark on max-size dataset (250 queue, 300 logs, 1000 seenIds, 2000 off
   );
   assert.ok(popupMs < 500, `Expected GET_POPUP_STATE latency (${popupMs.toFixed(2)}ms) well below 2500ms timeout`);
 });
+
+test('worker hot loops: prebuilt whitelist Set, computePotentialTrolls 2000x200 benchmark, in-place recordOffenderHit, and indexed ENFORCE_COMMENTS_BATCH', async () => {
+  const files = buildExtensionFiles();
+  const bg = bootBackgroundSandbox(files);
+  const { sandbox: ctx, sendMessage, store } = bg;
+
+  // 1) Verify buildWhitelistSet, isWhitelisted, and computePotentialTrolls on 2,000 history x 200 whitelist
+  const whitelistUsers = Array.from({ length: 200 }, (_, i) => ` @VIP_${i} `);
+  const offenderHistory = Array.from({ length: 2000 }, (_, i) => {
+    const isVip = i % 10 === 0;
+    const idx = isVip ? (i / 10) % 200 : i % 250;
+    return {
+      id: `h_${i}`,
+      platform: i % 2 === 0 ? 'weibo' : 'x',
+      authorName: isVip ? `VIP_${idx}` : `BadActor_${idx}`,
+      authorUid: isVip ? `vip_uid_${idx}` : `bad_uid_${idx}`,
+      status: i % 3 === 0 ? 'deleted' : 'hidden',
+      text: `offense text #${i}`,
+      time: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString(),
+      unfriendlyProb: 0.92,
+    };
+  });
+
+  const naiveStart = performance.now();
+  let naiveHits = 0;
+  for (const rec of offenderHistory) {
+    const list = whitelistUsers.map((u) => String(u).trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
+    const name = String(rec.authorName || '').trim().replace(/^@/, '').toLowerCase();
+    const uid = String(rec.authorUid || '').trim().toLowerCase();
+    if (list.includes(name) || (uid && list.includes(uid))) naiveHits += 1;
+  }
+  const naiveMs = performance.now() - naiveStart;
+
+  const optStart = performance.now();
+  const trolls = (
+    ctx.computePotentialTrolls as (
+      h: unknown[],
+      s: Record<string, unknown>,
+      sa: Record<string, unknown>,
+    ) => Array<{ authorName: string; hitCount: number }>
+  )(offenderHistory, { whitelistUsers, autoWhitelistSelf: true }, {});
+  const optMs = performance.now() - optStart;
+
+  console.log(
+    `[benchmark:worker.computePotentialTrolls] 2000x200 naiveWhitelistOnly=${naiveMs.toFixed(2)}ms | computePotentialTrolls=${optMs.toFixed(2)}ms | speedup=${(naiveMs / Math.max(optMs, 0.01)).toFixed(1)}x`,
+  );
+
+  assert.equal(naiveHits, 200);
+  assert.ok(trolls.length > 0);
+  assert.equal(
+    trolls.some((t) => t.authorName.startsWith('VIP_')),
+    false,
+    'Whitelisted users must be excluded from computePotentialTrolls',
+  );
+  assert.ok(
+    optMs < naiveMs,
+    `Expected computePotentialTrolls (${optMs.toFixed(2)}ms) to be faster than naive O(H*W) scan (${naiveMs.toFixed(2)}ms)`,
+  );
+
+  // Verify isWhitelisted accepts both array and prebuilt Set
+  const wlSet = (ctx.buildWhitelistSet as (u: string[]) => Set<string>)(whitelistUsers);
+  assert.equal((ctx.isWhitelisted as (c: unknown, w: unknown) => boolean)({ authorName: '@vip_5', authorUid: '' }, wlSet), true);
+  assert.equal((ctx.isWhitelisted as (c: unknown, w: unknown) => boolean)({ authorName: 'vip_5', authorUid: '' }, whitelistUsers), true);
+  assert.equal((ctx.isWhitelisted as (c: unknown, w: unknown) => boolean)({ authorName: 'Unknown', authorUid: '' }, wlSet), false);
+
+  // Verify evaluatePolicy respects { skipWhitelistCheck: true } and default 4-arg call
+  const decision = { isUnfriendlyProb: 0.95, category: 'insult_abuse', hostilityScore: 2.5 };
+  const settings = {
+    whitelistUsers: ['@vip_5'],
+    unfriendlyThreshold: 0.72,
+    minHostilityScore: 1.25,
+    targetCategories: ['insult_abuse'],
+    platforms: { weibo: { enabled: true, mode: 'auto' } },
+  };
+  const evalPolicy = ctx.evaluatePolicy as (
+    c: unknown,
+    d: unknown,
+    s: unknown,
+    sa: unknown,
+    hint?: unknown,
+  ) => { actionStatus: string };
+  assert.equal(evalPolicy({ platform: 'weibo', authorName: 'vip_5', authorUid: '' }, decision, settings, {}).actionStatus, 'whitelisted');
+  assert.equal(
+    evalPolicy({ platform: 'weibo', authorName: 'vip_5', authorUid: '' }, decision, settings, {}, { skipWhitelistCheck: true }).actionStatus,
+    'deleted',
+  );
+
+  // 2) Verify recordOffenderHit mutates in place, deduplicates, and caps at 2000
+  const historyRef = Array.from({ length: 2000 }, (_, i) => ({
+    id: `old_${i}`,
+    platform: 'weibo',
+    authorName: `User_${i}`,
+    authorUid: `${i}`,
+    status: 'deleted',
+    text: `old ${i}`,
+    time: '2026-01-01T00:00:00.000Z',
+    unfriendlyProb: 0.85,
+  }));
+  const recordHit = ctx.recordOffenderHit as (h: unknown[], i: unknown, s: string, d: unknown) => unknown[];
+  const afterDup = recordHit(
+    historyRef,
+    { id: 'old_500', platform: 'weibo', authorName: 'User_500', authorUid: '500', text: 'updated 500' },
+    'deleted',
+    { isUnfriendlyProb: 0.99, evaluatedAt: '2026-02-01T00:00:00.000Z' },
+  );
+  assert.equal(afterDup, historyRef, 'recordOffenderHit should mutate the history array in place');
+  assert.equal(afterDup.length, 2000);
+  assert.equal((afterDup[0] as { id: string; text: string }).id, 'old_500');
+  assert.equal((afterDup[0] as { id: string; text: string }).text, 'updated 500');
+  assert.equal(afterDup.filter((h) => (h as { id: string }).id === 'old_500').length, 1);
+
+  const afterNew = recordHit(
+    historyRef,
+    { id: 'brand_new', platform: 'x', authorName: 'NewTroll', authorUid: 'n1', text: 'new hit' },
+    'hidden',
+    { isUnfriendlyProb: 0.94, evaluatedAt: '2026-02-02T00:00:00.000Z' },
+  );
+  assert.equal(afterNew, historyRef);
+  assert.equal(afterNew.length, 2000, 'recordOffenderHit must cap length at 2000');
+  assert.equal((afterNew[0] as { id: string }).id, 'brand_new');
+
+  // Verify recordOffenderHitsBatch matches sequential recordOffenderHit order & dedup
+  const recordBatch = ctx.recordOffenderHitsBatch as (h: unknown[], hits: unknown[]) => Array<{ id: string; text: string }>;
+  const baseA = [
+    { id: 'k1', platform: 'weibo', authorName: 'A', authorUid: '1', status: 'deleted', text: 'old1', time: '2026-01-01T00:00:00.000Z', unfriendlyProb: 0.8 },
+    { id: 'k2', platform: 'weibo', authorName: 'B', authorUid: '2', status: 'deleted', text: 'old2', time: '2026-01-01T00:00:00.000Z', unfriendlyProb: 0.8 },
+  ];
+  const batchHits = [
+    { item: { id: 'k1', platform: 'weibo', authorName: 'A', authorUid: '1', text: 'first' }, status: 'deleted', decision: { isUnfriendlyProb: 0.9 } },
+    { item: { id: 'k3', platform: 'x', authorName: 'C', authorUid: '3', text: 'third' }, status: 'hidden', decision: { isUnfriendlyProb: 0.91 } },
+    { item: { id: 'k1', platform: 'weibo', authorName: 'A', authorUid: '1', text: 'latest' }, status: 'deleted', decision: { isUnfriendlyProb: 0.95 } },
+  ];
+  const batchOut = recordBatch(baseA, batchHits);
+  assert.deepEqual(
+    Array.from(batchOut, (x) => `${x.id}:${x.text}`),
+    ['k1:latest', 'k3:third', 'k2:old2'],
+  );
+
+  // 3) Verify ENFORCE_COMMENTS_BATCH indexed lookup works with both platform+id and id-only fallback
+  const enforcedIds: string[] = [];
+  ctx.enforceCommentAction = async (item: { platform: string; id: string }) => {
+    enforcedIds.push(`${item.platform}:${item.id}`);
+    return item.platform === 'x' ? 'hidden' : 'deleted';
+  };
+  store.queue = [
+    { id: 'q1', platform: 'weibo', authorName: 'u1', authorUid: '1', text: 'bad 1', status: 'pending', createdAt: '2026-01-01T00:00:00.000Z' },
+    { id: 'q2', platform: 'x', authorName: 'u2', authorUid: '2', text: 'bad 2', status: 'dry_run_flagged', createdAt: '2026-01-01T00:00:01.000Z' },
+    { id: 'q3', platform: 'weibo', authorName: 'u3', authorUid: '3', text: 'already done', status: 'deleted', createdAt: '2026-01-01T00:00:02.000Z' },
+  ];
+  const batchRes = await sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: [
+      { platform: 'weibo', id: 'q1' },
+      { id: 'q2' }, // omitted platform -> id fallback
+      { platform: 'weibo', id: 'q3' }, // already deleted -> skipped
+    ],
+  });
+  assert.equal(batchRes.ok, true);
+  assert.equal(batchRes.deletedCount, 1);
+  assert.equal(batchRes.hiddenCount, 1);
+  assert.deepEqual(enforcedIds.sort(), ['weibo:q1', 'x:q2']);
+});
+
+test('options.js updates queue selection in place without recreating queueList nodes, debounces search inputs, and paginates 300 logs', async () => {
+  const files = buildExtensionFiles();
+  const optionsHtml = files.find((f) => f.path === 'options.html')!.content;
+  const optionsJs = files.find((f) => f.path === 'options.js')!.content;
+  const i18nJs = files.find((f) => f.path === 'i18n.js')!.content;
+
+  type RichStubEl = {
+    tagName: string;
+    id: string;
+    type: string;
+    value: string;
+    checked: boolean;
+    disabled: boolean;
+    hidden: boolean;
+    textContent: string;
+    innerHTML: string;
+    className: string;
+    style: Record<string, string>;
+    dataset: Record<string, string>;
+    children: RichStubEl[];
+    classSet: Set<string>;
+    classList: {
+      add: (...cls: string[]) => void;
+      remove: (...cls: string[]) => void;
+      toggle: (cls: string, force?: boolean) => boolean;
+      contains: (cls: string) => boolean;
+    };
+    listeners: Record<string, Array<(ev: Record<string, unknown>) => unknown>>;
+    addEventListener: (ev: string, fn: (ev: Record<string, unknown>) => unknown) => void;
+    appendChild: (child: RichStubEl | { isFragment?: boolean; children?: RichStubEl[] }) => unknown;
+    querySelectorAll: (sel: string) => RichStubEl[];
+    querySelector: (sel: string) => RichStubEl | null;
+    getAttribute: (name: string) => string | null;
+    setAttribute: (name: string, val: string) => void;
+  };
+
+  let fragmentCreateCount = 0;
+  const makeEl = (tag = 'div', id = ''): RichStubEl => {
+    const attrs: Record<string, string> = {};
+    const classSet = new Set<string>();
+    const el: RichStubEl = {
+      tagName: tag.toUpperCase(),
+      id,
+      type: '',
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      textContent: '',
+      _innerHTML: '',
+      get innerHTML() {
+        return (this as unknown as { _innerHTML: string })._innerHTML;
+      },
+      set innerHTML(v: string) {
+        (this as unknown as { _innerHTML: string })._innerHTML = v;
+        if (v === '') {
+          el.children.length = 0;
+        }
+      },
+      get className() {
+        return Array.from(classSet).join(' ');
+      },
+      set className(v: string) {
+        classSet.clear();
+        for (const c of String(v || '').split(/\s+/).filter(Boolean)) classSet.add(c);
+      },
+      style: {},
+      dataset: {},
+      children: [],
+      classSet,
+      classList: {
+        add: (...cls) => cls.forEach((c) => classSet.add(c)),
+        remove: (...cls) => cls.forEach((c) => classSet.delete(c)),
+        toggle: (cls, force) => {
+          const next = force === undefined ? !classSet.has(cls) : Boolean(force);
+          if (next) classSet.add(cls);
+          else classSet.delete(cls);
+          return next;
+        },
+        contains: (cls) => classSet.has(cls),
+      },
+      listeners: {},
+      addEventListener: (ev, fn) => {
+        if (!el.listeners[ev]) el.listeners[ev] = [];
+        el.listeners[ev].push(fn);
+      },
+      appendChild: (child) => {
+        if (child && 'isFragment' in child && child.isFragment && Array.isArray(child.children)) {
+          for (const c of child.children) el.children.push(c);
+          child.children.length = 0;
+        } else if (child) {
+          el.children.push(child as RichStubEl);
+        }
+        return child;
+      },
+      querySelectorAll: (sel: string) => {
+        const matched: RichStubEl[] = [];
+        const visit = (node: RichStubEl) => {
+          for (const ch of node.children) {
+            if (sel === 'li[data-item-key]' && ch.tagName === 'LI' && ch.getAttribute('data-item-key')) {
+              matched.push(ch);
+            } else if (sel === '.row-checkbox' && ch.classList.contains('row-checkbox')) {
+              matched.push(ch);
+            }
+            visit(ch);
+          }
+        };
+        visit(el);
+        return matched;
+      },
+      querySelector: (sel: string) => el.querySelectorAll(sel)[0] || null,
+      getAttribute: (n) => (n in attrs ? attrs[n] : null),
+      setAttribute: (n, v) => {
+        attrs[n] = v;
+      },
+    } as RichStubEl & { _innerHTML: string };
+    return el;
+  };
+
+  const elements = new Map<string, RichStubEl>();
+  for (const m of optionsHtml.matchAll(/id="([^"]+)"/g)) {
+    elements.set(m[1], makeEl('div', m[1]));
+  }
+
+  const queueItems = [
+    {
+      id: 'c1',
+      platform: 'weibo',
+      authorName: 'TrollOne',
+      authorUid: '101',
+      text: 'bad comment 1',
+      status: 'dry_run_flagged',
+      createdAt: '2026-01-01T00:00:01.000Z',
+      decision: { isUnfriendlyProb: 0.91, category: 'insult_abuse', hostilityScore: 2.3, latencyMs: 42 },
+    },
+    {
+      id: 'c2',
+      platform: 'x',
+      authorName: 'FriendlyUser',
+      authorUid: '102',
+      text: 'nice post!',
+      status: 'kept',
+      createdAt: '2026-01-01T00:00:02.000Z',
+      decision: { isUnfriendlyProb: 0.12, category: 'friendly', hostilityScore: 0.1, latencyMs: 35 },
+    },
+    {
+      id: 'c3',
+      platform: 'weibo',
+      authorName: 'PendingUser',
+      authorUid: '103',
+      text: 'pending text',
+      status: 'pending',
+      createdAt: '2026-01-01T00:00:03.000Z',
+    },
+    {
+      id: 'c4',
+      platform: 'jike',
+      authorName: 'CleanedUser',
+      authorUid: '104',
+      text: 'already collapsed',
+      status: 'collapsed',
+      createdAt: '2026-01-01T00:00:04.000Z',
+    },
+  ];
+  const logs300 = Array.from({ length: 300 }, (_, i) => ({
+    time: new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString(),
+    platform: i % 2 === 0 ? 'weibo' : 'x',
+    authorName: `Author_${i}`,
+    text: `Log entry content ${i}`,
+    category: 'insult_abuse',
+    isUnfriendlyProb: 0.88,
+    hostilityScore: 2.1,
+    action: i % 3 === 0 ? 'deleted' : 'kept',
+  }));
+  const potentialTrolls = Array.from({ length: 12 }, (_, i) => ({
+    key: `weibo:${i}`,
+    platform: 'weibo',
+    authorName: `RepeatTroll_${i}`,
+    authorUid: `${500 + i}`,
+    hitCount: 5,
+    deletedCount: 5,
+    hiddenCount: 0,
+    collapsedCount: 0,
+    flaggedCount: 0,
+    avgUnfriendlyProb: 0.92,
+    lastOffenseAt: '2026-01-01T00:00:00.000Z',
+    recentSamples: [{ id: `s_${i}`, text: `sample ${i}`, status: 'deleted', time: '2026-01-01T00:00:00.000Z', unfriendlyProb: 0.92 }],
+  }));
+
+  const sentMessages: Array<Record<string, unknown>> = [];
+  const optionsCtx: Record<string, unknown> = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    URL,
+    Blob,
+    Promise,
+    Set,
+    Map,
+    navigator: { language: 'en-US' },
+    location: { hash: '#queue' },
+    history: {
+      replaceState: (_s: unknown, _t: string, url: string) => {
+        (optionsCtx.location as { hash: string }).hash = url;
+      },
+    },
+    confirm: () => true,
+    document: {
+      title: '',
+      documentElement: { lang: 'en' },
+      getElementById: (id: string) => elements.get(id) || makeEl('div', id),
+      querySelectorAll: () => [],
+      createElement: (tag: string) => makeEl(tag),
+      createTextNode: (t: string) => ({ textContent: t }),
+      createDocumentFragment: () => {
+        fragmentCreateCount += 1;
+        const frag = {
+          isFragment: true,
+          children: [] as RichStubEl[],
+          appendChild: (c: RichStubEl) => {
+            frag.children.push(c);
+            return c;
+          },
+        };
+        return frag;
+      },
+    },
+    chrome: {
+      i18n: { getUILanguage: () => 'en-US' },
+      permissions: { contains: async () => true, request: async () => true },
+      runtime: {
+        sendMessage: async (msg: Record<string, unknown>) => {
+          sentMessages.push(msg);
+          if (msg.type === 'GET_STATE') {
+            return {
+              ok: true,
+              settings: {
+                enabled: true,
+                language: 'en',
+                unfriendlyThreshold: 0.72,
+                minHostilityScore: 1.25,
+                pollIntervalMinutes: 5,
+                recentWindowHours: 24,
+                notifyOnDelete: false,
+                autoWhitelistSelf: true,
+                debugMode: false,
+                targetCategories: ['insult_abuse'],
+                whitelistUsers: [],
+                platforms: {
+                  weibo: { enabled: true, mode: 'auto' },
+                  x: { enabled: true, mode: 'spare' },
+                  jike: { enabled: true, mode: 'auto' },
+                  threads: { enabled: false, mode: 'spare' },
+                },
+              },
+              queue: queueItems,
+              logs: logs300,
+              ...(msg.includeTrolls !== false ? { potentialTrolls } : {}),
+              stats: { scanned: 4, deleted: 0, hidden: 0, collapsed: 1, flagged: 1, kept: 1 },
+              platformAuth: { weibo: true, x: true, jike: false, threads: false },
+              selfAccounts: { weibo: {}, x: {}, jike: {}, threads: {} },
+              platformErrors: {},
+              lastCheckAt: '2026-01-01T00:05:00.000Z',
+              lastError: null,
+              onboardingCompleted: true,
+              debugLogCount: 0,
+            };
+          }
+          return { ok: true, deletedCount: 1, hiddenCount: 0, collapsedCount: 0, errors: [] };
+        },
+      },
+    },
+  };
+  optionsCtx.globalThis = optionsCtx;
+  const ctx = vm.createContext(optionsCtx);
+  vm.runInContext(i18nJs, ctx, { filename: 'i18n.js' });
+  vm.runInContext(optionsJs, ctx, { filename: 'options.js' });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Verify single-pass KPIs rendered accurately
+  assert.equal(elements.get('kpiPendingSub')!.textContent.includes('1'), true);
+  assert.equal(elements.get('kpiHandled')!.textContent, '1');
+  assert.equal(elements.get('kpiFlagged')!.textContent, '1');
+
+  // Verify DocumentFragment was used during renderQueue
+  assert.ok(fragmentCreateCount >= 1, 'renderQueue must use DocumentFragment');
+
+  // 1) Clicking a queue row checkbox updates .selected & batchDeleteBtn WITHOUT recreating queueList nodes
+  const queueList = elements.get('queueList')!;
+  assert.equal(queueList.children.length, 4);
+  const initialRowNodes = queueList.children.slice();
+  assert.equal(initialRowNodes[0].getAttribute('data-item-key'), 'weibo:c1');
+
+  let renderQueueCalls = 0;
+  vm.runInContext(
+    `
+    const _origRenderQueue = renderQueue;
+    renderQueue = function (...a) { globalThis.__rqCalls = (globalThis.__rqCalls || 0) + 1; return _origRenderQueue.apply(this, a); };
+    const _origRenderTrolls = renderTrolls;
+    renderTrolls = function (...a) { globalThis.__rtCalls = (globalThis.__rtCalls || 0) + 1; return _origRenderTrolls.apply(this, a); };
+    const _origRenderLogs = renderLogs;
+    renderLogs = function (...a) { globalThis.__rlCalls = (globalThis.__rlCalls || 0) + 1; return _origRenderLogs.apply(this, a); };
+    `,
+    ctx,
+  );
+
+  const firstCb = initialRowNodes[0].querySelector('.row-checkbox')!;
+  firstCb.checked = true;
+  for (const fn of firstCb.listeners.change || []) fn({ target: firstCb });
+
+  renderQueueCalls = Number(ctx.__rqCalls || 0);
+  assert.equal(renderQueueCalls, 0, 'Toggling a queue checkbox must NOT call renderQueue()');
+  assert.equal(queueList.children.length, 4);
+  for (let i = 0; i < 4; i += 1) {
+    assert.equal(queueList.children[i], initialRowNodes[i], `Row node ${i} must not be recreated`);
+  }
+  assert.equal(initialRowNodes[0].classList.contains('selected'), true);
+  assert.equal(elements.get('batchDeleteBtn')!.disabled, false);
+  assert.ok(elements.get('batchDeleteBtn')!.textContent.includes('1'));
+
+  // 2) Bulk selection handlers (selectAllCheckbox, clearSelectionBtn, selectUnfriendlyBtn) update in place
+  const selectAllCb = elements.get('selectAllCheckbox')!;
+  selectAllCb.checked = true;
+  for (const fn of selectAllCb.listeners.change || []) fn({ target: selectAllCb });
+  assert.equal(Number(ctx.__rqCalls || 0), 0, 'selectAllCheckbox must NOT call renderQueue()');
+  assert.equal(initialRowNodes[0].classList.contains('selected'), true);
+  assert.equal(initialRowNodes[1].classList.contains('selected'), true);
+  assert.equal(initialRowNodes[2].classList.contains('selected'), true);
+  assert.equal(initialRowNodes[3].classList.contains('selected'), false, 'Cleaned row stays unselected');
+
+  // Verify batchDeleteBtn opens friendly confirmation modal when friendly item (c2) is selected
+  const batchDeleteBtn = elements.get('batchDeleteBtn')!;
+  for (const fn of batchDeleteBtn.listeners.click || []) await fn({});
+  assert.equal(elements.get('friendlyConfirmModal')!.hidden, false, 'Friendly confirmation modal must open');
+
+  const clearBtn = elements.get('clearSelectionBtn')!;
+  for (const fn of clearBtn.listeners.click || []) fn({});
+  assert.equal(Number(ctx.__rqCalls || 0), 0, 'clearSelectionBtn must NOT call renderQueue()');
+  assert.equal(initialRowNodes[0].classList.contains('selected'), false);
+  assert.equal(elements.get('batchDeleteBtn')!.disabled, true);
+
+  const selectUnfriendlyBtn = elements.get('selectUnfriendlyBtn')!;
+  for (const fn of selectUnfriendlyBtn.listeners.click || []) fn({});
+  assert.equal(Number(ctx.__rqCalls || 0), 0, 'selectUnfriendlyBtn must NOT call renderQueue()');
+  assert.equal(initialRowNodes[0].classList.contains('selected'), true, 'Unfriendly row c1 selected');
+  assert.equal(initialRowNodes[1].classList.contains('selected'), false, 'Friendly row c2 not selected');
+
+  // 3) Debounced trollSearchInput triggers at most 1 render after 150ms debounce window
+  await (ctx.switchPage as (p: string) => Promise<void>)('trolls');
+  ctx.__rtCalls = 0;
+  const trollInput = elements.get('trollSearchInput')!;
+  for (const text of ['R', 'Re', 'Rep', 'RepeatTroll_1']) {
+    trollInput.value = text;
+    for (const fn of trollInput.listeners.input || []) fn({ target: trollInput });
+  }
+  assert.equal(Number(ctx.__rtCalls || 0), 0, 'trollSearchInput must not render synchronously on keystrokes');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(Number(ctx.__rtCalls || 0), 1, 'Rapid keystrokes in trollSearchInput must trigger at most 1 debounced render');
+
+  // 4) Logs pagination renders 50 rows on page 1 for 300 logs, supports page navigation, and debounces logSearchInput
+  await (ctx.switchPage as (p: string) => Promise<void>)('logs');
+  const logsTbody = elements.get('logsTableBody')!;
+  const logsBar = elements.get('logsPaginationBar')!;
+  assert.equal(logsTbody.children.length, 50, 'renderLogs must render 1 page (50 rows) out of 300 logs');
+  assert.equal(logsBar.hidden, false);
+  assert.equal(elements.get('logsPrevPageBtn')!.disabled, true);
+  assert.equal(elements.get('logsNextPageBtn')!.disabled, false);
+
+  // Navigate to page 2
+  const nextBtn = elements.get('logsNextPageBtn')!;
+  for (const fn of nextBtn.listeners.click || []) fn({});
+  assert.equal(logsTbody.children.length, 50);
+  assert.equal(elements.get('logsPrevPageBtn')!.disabled, false);
+  assert.ok(logsTbody.children[0].innerHTML.includes('Author_50'), 'Page 2 should start at Author_50');
+
+  // Change page size to 20
+  const pageSizeSelect = elements.get('logsPageSizeSelect')!;
+  pageSizeSelect.value = '20';
+  for (const fn of pageSizeSelect.listeners.change || []) fn({ target: pageSizeSelect });
+  assert.equal(logsTbody.children.length, 20, 'Changing logs page size to 20 should render 20 rows');
+
+  // Rapid keystrokes in logSearchInput debounce to 1 render
+  ctx.__rlCalls = 0;
+  const logInput = elements.get('logSearchInput')!;
+  for (const text of ['A', 'Au', 'Aut', 'Author_12']) {
+    logInput.value = text;
+    for (const fn of logInput.listeners.input || []) fn({ target: logInput });
+  }
+  assert.equal(Number(ctx.__rlCalls || 0), 0, 'logSearchInput must not render synchronously on keystrokes');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(Number(ctx.__rlCalls || 0), 1, 'Rapid keystrokes in logSearchInput must trigger at most 1 debounced render');
+  assert.ok(logsTbody.children.length > 0 && logsTbody.children.length <= 20);
+});
