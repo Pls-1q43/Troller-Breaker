@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import {
   Activity,
   Compass,
@@ -11,15 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { MonitorView } from './components/MonitorView';
-import { PotentialTrollsView } from './components/PotentialTrollsView';
-import { PolicyView } from './components/PolicyView';
-import { AuditLogView } from './components/AuditLogView';
-import { ExtensionStudioView } from './components/ExtensionStudioView';
-import { OnboardingModal } from './components/OnboardingModal';
-import {
-  EXTENSION_ZIP_FILENAME,
-  buildClientExtensionZipBlob,
-} from './lib/clientExtensionZip';
+import { EXTENSION_ZIP_FILENAME } from './lib/extensionConstants';
 import {
   DECISION_PROVIDER_META,
   DEFAULT_POLICY_CONFIG,
@@ -38,6 +30,34 @@ import type {
   PolicyEvaluationResult,
   WeiboCommentItem,
 } from './lib/types';
+
+const PotentialTrollsView = lazy(() =>
+  import('./components/PotentialTrollsView').then((m) => ({ default: m.PotentialTrollsView })),
+);
+const PolicyView = lazy(() =>
+  import('./components/PolicyView').then((m) => ({ default: m.PolicyView })),
+);
+const AuditLogView = lazy(() =>
+  import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView })),
+);
+const ExtensionStudioView = lazy(() =>
+  import('./components/ExtensionStudioView').then((m) => ({ default: m.ExtensionStudioView })),
+);
+const OnboardingModal = lazy(() =>
+  import('./components/OnboardingModal').then((m) => ({ default: m.OnboardingModal })),
+);
+
+function ViewLoadingFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="bg-white border border-slate-200 rounded-xl p-8 flex items-center justify-center text-sm text-slate-500"
+    >
+      正在加载视图…
+    </div>
+  );
+}
 
 type NavSection = 'monitor' | 'trolls' | 'policy' | 'logs' | 'extension';
 
@@ -121,42 +141,7 @@ export default function App() {
   const [isBatchScanning, setIsBatchScanning] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const [zipBlobUrl, setZipBlobUrl] = useState<string | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const latestZipUrlRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      buildClientExtensionZipBlob(policy)
-        .then((blob) => {
-          if (cancelled) return;
-          const nextUrl = URL.createObjectURL(blob);
-          const prevUrl = latestZipUrlRef.current;
-          latestZipUrlRef.current = nextUrl;
-          setZipBlobUrl(nextUrl);
-          if (prevUrl) {
-            setTimeout(() => URL.revokeObjectURL(prevUrl), 60_000);
-          }
-        })
-        .catch(() => {
-          // On-demand fallback in handleDownloadZip will surface any error
-        });
-    }, 100);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [policy]);
-
-  useEffect(() => {
-    return () => {
-      if (latestZipUrlRef.current) {
-        URL.revokeObjectURL(latestZipUrlRef.current);
-      }
-    };
-  }, []);
 
   useEffect(() => {
     try {
@@ -411,6 +396,7 @@ export default function App() {
     setIsDownloading(true);
     setDownloadError(null);
     try {
+      const { buildClientExtensionZipBlob } = await import('./lib/clientExtensionZip');
       const blob = await buildClientExtensionZipBlob(policy);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -585,29 +571,16 @@ export default function App() {
             </nav>
           </div>
 
-          {zipBlobUrl && !isDownloading ? (
-            <a
-              href={zipBlobUrl}
-              download={EXTENSION_ZIP_FILENAME}
-              data-testid="header-download-btn"
-              onClick={() => setDownloadError(null)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-[#D93829] hover:bg-[#B92B1E] rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              下载 Chrome 插件
-            </a>
-          ) : (
-            <button
-              type="button"
-              data-testid="header-download-btn"
-              onClick={handleDownloadZip}
-              disabled={isDownloading}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-[#D93829] hover:bg-[#B92B1E] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              {isDownloading ? '打包中…' : '下载 Chrome 插件'}
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="header-download-btn"
+            onClick={handleDownloadZip}
+            disabled={isDownloading}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-[#D93829] hover:bg-[#B92B1E] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4" aria-hidden="true" />
+            {isDownloading ? '打包中…' : '下载 Chrome 插件'}
+          </button>
         </header>
 
         {downloadError && (
@@ -643,50 +616,61 @@ export default function App() {
           )}
 
           {activeNav === 'trolls' && (
-            <PotentialTrollsView
-              comments={comments}
-              policy={policy}
-              onAddWhitelist={handleAddWhitelist}
-              onDismissAuthorHistory={handleDismissAuthorHistory}
-            />
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <PotentialTrollsView
+                comments={comments}
+                policy={policy}
+                onAddWhitelist={handleAddWhitelist}
+                onDismissAuthorHistory={handleDismissAuthorHistory}
+              />
+            </Suspense>
           )}
 
           {activeNav === 'policy' && (
-            <PolicyView
-              policy={policy}
-              comments={comments}
-              onUpdatePolicy={handleUpdatePolicy}
-              onResetPolicy={handleResetPolicy}
-            />
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <PolicyView
+                policy={policy}
+                comments={comments}
+                onUpdatePolicy={handleUpdatePolicy}
+                onResetPolicy={handleResetPolicy}
+              />
+            </Suspense>
           )}
 
           {activeNav === 'logs' && (
-            <AuditLogView
-              comments={comments}
-              onClearEvaluated={handleClearEvaluated}
-            />
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <AuditLogView
+                comments={comments}
+                onClearEvaluated={handleClearEvaluated}
+              />
+            </Suspense>
           )}
 
           {activeNav === 'extension' && (
-            <ExtensionStudioView
-              policy={policy}
-              comments={comments}
-              zipBlobUrl={zipBlobUrl}
-              isDownloading={isDownloading}
-              downloadError={downloadError}
-              onDownloadZip={handleDownloadZip}
-              onOpenOnboarding={() => setOnboardingOpen(true)}
-            />
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <ExtensionStudioView
+                policy={policy}
+                comments={comments}
+                isDownloading={isDownloading}
+                downloadError={downloadError}
+                onDownloadZip={handleDownloadZip}
+                onOpenOnboarding={() => setOnboardingOpen(true)}
+              />
+            </Suspense>
           )}
         </main>
       </div>
 
-      <OnboardingModal
-        open={onboardingOpen}
-        policy={policy}
-        onClose={() => setOnboardingOpen(false)}
-        onComplete={(patch) => handleUpdatePolicy(patch)}
-      />
+      {onboardingOpen && (
+        <Suspense fallback={null}>
+          <OnboardingModal
+            open={onboardingOpen}
+            policy={policy}
+            onClose={() => setOnboardingOpen(false)}
+            onComplete={(patch) => handleUpdatePolicy(patch)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
