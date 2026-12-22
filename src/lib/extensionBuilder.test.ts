@@ -451,6 +451,7 @@ function bootBackgroundSandbox(
     onLockExit?: (name: string, durationMs: number) => void;
     onFetchStart?: (url: string) => void;
     onSleepStart?: (ms: number) => void;
+    onStorageGet?: (keys: string[], bytesRead: number) => void;
   } = {},
 ) {
   const i18nJs = files.find((f) => f.path === 'i18n.js')!.content;
@@ -459,6 +460,7 @@ function bootBackgroundSandbox(
   const sessionStore: Record<string, unknown> = {};
   let messageListener: MessageListener | null = null;
   let installedListener: ((details: { reason: string }) => unknown) | null = null;
+  let startupListener: (() => unknown) | null = null;
   let alarmListener: ((alarm: { name: string }) => unknown) | null = null;
   const alarmsStore = new Map<string, { name: string; periodInMinutes?: number; delayInMinutes?: number }>();
   const alarmHistory: Array<{ action: 'clear' | 'create'; name: string; info?: Record<string, unknown> }> = [];
@@ -480,6 +482,10 @@ function bootBackgroundSandbox(
           const out: Record<string, unknown> = {};
           for (const k of list) {
             if (k in store) out[k] = structuredClone(store[k]);
+          }
+          if (opts.onStorageGet) {
+            const bytesRead = Buffer.byteLength(JSON.stringify(out), 'utf8');
+            opts.onStorageGet([...list], bytesRead);
           }
           return out;
         },
@@ -597,7 +603,11 @@ function bootBackgroundSandbox(
           installedListener = fn;
         },
       },
-      onStartup: { addListener: () => {} },
+      onStartup: {
+        addListener: (fn: () => unknown) => {
+          startupListener = fn;
+        },
+      },
       onMessage: {
         addListener: (fn: MessageListener) => {
           messageListener = fn;
@@ -691,6 +701,11 @@ function bootBackgroundSandbox(
     await installedListener!(details);
   };
 
+  const triggerStartup = async () => {
+    assert.ok(startupListener, 'background.js must register chrome.runtime.onStartup listener');
+    await startupListener!();
+  };
+
   const triggerAlarm = async (name = 'MULTI_PLATFORM_GUARD_POLL') => {
     assert.ok(alarmListener, 'background.js must register chrome.alarms.onAlarm listener');
     await alarmListener!({ name });
@@ -705,6 +720,7 @@ function bootBackgroundSandbox(
     dnrRulesAdded,
     alarmHistory,
     triggerInstalled,
+    triggerStartup,
     triggerAlarm,
     getMetrics: () => ({ tabSendMessageCalls, fetchCalls }),
   };
@@ -3799,4 +3815,660 @@ test('instrumentation verifies zero fetch/sleep calls inside withStateMutation a
     maxCommitMs < 20,
     `Expected all withStateMutation commit lock durations < 20ms, got max=${maxCommitMs.toFixed(2)}ms`,
   );
+});
+
+function buildMaxSizeDataset() {
+  const nowIso = new Date().toISOString();
+  const platforms = ['weibo', 'x', 'jike', 'threads'] as const;
+  const queue = Array.from({ length: 250 }, (_, i) => ({
+    id: `q_${i + 1}`,
+    platform: platforms[i % 4],
+    authorName: `User_${i % 40}`,
+    authorUid: `uid_${i % 40}`,
+    text: `Comment body #${i + 1} with enough realistic text to approximate production storage payloads.`,
+    postExcerpt: `Original post excerpt #${i % 20} for context evaluation.`,
+    createdAt: nowIso,
+    status: i % 5 === 0 ? 'dry_run_flagged' : i % 3 === 0 ? 'pending' : 'kept',
+    decision: {
+      isUnfriendlyProb: i % 5 === 0 ? 0.89 : 0.15,
+      category: i % 5 === 0 ? 'provocation' : 'friendly',
+      hostilityScore: i % 5 === 0 ? 2.4 : 0.2,
+      evaluatedAt: nowIso,
+    },
+  }));
+  const logs = Array.from({ length: 300 }, (_, i) => ({
+    id: `l_${i + 1}`,
+    platform: platforms[i % 4],
+    authorName: `LogUser_${i % 50}`,
+    authorUid: `luid_${i % 50}`,
+    action: i % 4 === 0 ? 'deleted' : i % 4 === 1 ? 'hidden' : i % 4 === 2 ? 'collapsed' : 'dry_run_flagged',
+    text: `Audit log comment excerpt #${i + 1} recorded after evaluation.`,
+    category: 'provocation',
+    isUnfriendlyProb: 0.87,
+    hostilityScore: 2.3,
+    time: nowIso,
+  }));
+  const seenIds = Array.from({ length: 1000 }, (_, i) => `${platforms[i % 4]}:seen_${i + 1}`);
+  const offenderHistory = Array.from({ length: 2000 }, (_, i) => ({
+    id: `off_${i + 1}`,
+    platform: platforms[i % 4],
+    authorName: `Troll_${i % 60}`,
+    authorUid: `tuid_${i % 60}`,
+    status: i % 3 === 0 ? 'deleted' : i % 3 === 1 ? 'hidden' : 'dry_run_flagged',
+    text: `Hostile remark #${i + 1} recorded in offender history for repeat troll detection.`,
+    time: nowIso,
+    unfriendlyProb: 0.91,
+  }));
+  const debugLogs = Array.from({ length: 500 }, (_, i) => ({
+    ts: nowIso,
+    level: 'info',
+    source: 'poll',
+    event: `debug.event_${i + 1}`,
+    durationMs: 12 + (i % 40),
+    detail: { batch: i % 10, count: 20, note: 'sanitized diagnostic payload entry' },
+  }));
+  return { queue, logs, seenIds, offenderHistory, debugLogs };
+}
+
+test('scoped storage reads: lightweight lifecycle hooks and message handlers read only required keys', async () => {
+  const files = buildExtensionFiles();
+  const readLog: Array<{ keys: string[]; bytes: number }> = [];
+  const { sendMessage, store, triggerInstalled, triggerStartup } = bootBackgroundSandbox(files, {
+    onStorageGet: (keys, bytes) => readLog.push({ keys, bytes }),
+    fetchHandler: async (url) => {
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.12, confidence: 0.95 },
+              unfriendly_category: { choice: 'friendly', confidence: 0.95, probabilities: { friendly: 0.95 } },
+              hostility_level: { score: 0.1, confidence: 0.95, probabilities: { '0': 0.95 } },
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+
+  // Allow async sw.wakeup debug check from boot to settle before recording reads.
+  await new Promise((r) => setTimeout(r, 10));
+
+  const seeded = buildMaxSizeDataset();
+  store.queue = seeded.queue;
+  store.logs = seeded.logs;
+  store.seenIds = seeded.seenIds;
+  store.offenderHistory = seeded.offenderHistory;
+  store.debugLogs = seeded.debugLogs;
+  store.debugLogCount = seeded.debugLogs.length;
+  store.settings = {
+    enabled: true,
+    apiKey: 'scoped-test-key',
+    debugMode: false,
+    language: 'en',
+    platforms: {
+      weibo: { enabled: true, mode: 'spare' },
+      x: { enabled: false, mode: 'spare' },
+      jike: { enabled: false, mode: 'spare' },
+      threads: { enabled: false, mode: 'spare' },
+    },
+  };
+  store.platformAuth = { weibo: true, x: false, jike: false, threads: false };
+  store.selfAccounts = { weibo: { uid: '123456', name: 'DemoBlogger' }, x: {}, jike: {}, threads: {} };
+
+  const captureKeys = async (fn: () => Promise<unknown>) => {
+    readLog.length = 0;
+    await fn();
+    return readLog.flatMap((entry) => entry.keys);
+  };
+
+  const installedKeys = await captureKeys(() => triggerInstalled({ reason: 'update' }));
+  assert.deepEqual(installedKeys, ['settings']);
+
+  const startupKeys = await captureKeys(() => triggerStartup());
+  assert.deepEqual(startupKeys, ['settings']);
+
+  const popupKeys = await captureKeys(() => sendMessage({ type: 'GET_POPUP_STATE' }));
+  assert.deepEqual(
+    [...new Set(popupKeys)].sort(),
+    ['jikeAccessToken', 'lastCheckAt', 'lastError', 'logs', 'platformAuth', 'selfAccounts', 'settings', 'stats'],
+  );
+  for (const forbidden of ['queue', 'seenIds', 'offenderHistory', 'debugLogs']) {
+    assert.equal(popupKeys.includes(forbidden), false, `GET_POPUP_STATE must never read ${forbidden}`);
+  }
+
+  const xSelfKeys = await captureKeys(() => sendMessage({ type: 'X_SELF_CAPTURED', handle: '@my_x_handle' }));
+  assert.deepEqual(xSelfKeys, ['selfAccounts']);
+
+  const updateSettingsKeys = await captureKeys(() =>
+    sendMessage({ type: 'UPDATE_SETTINGS', settings: { unfriendlyThreshold: 0.75 } }),
+  );
+  assert.deepEqual(updateSettingsKeys, ['settings', 'onboardingCompleted']);
+
+  const whitelistKeys = await captureKeys(() =>
+    sendMessage({ type: 'ADD_WHITELIST_USER', identifier: '@FriendlyPal' }),
+  );
+  assert.deepEqual(whitelistKeys, ['settings']);
+
+  const testApiKeys = await captureKeys(() =>
+    sendMessage({ type: 'TEST_API_KEY', providerId: 'gemini', apiKey: 'scoped-test-key' }),
+  );
+  assert.deepEqual(testApiKeys, ['settings']);
+
+  const verifyKeys = await captureKeys(() =>
+    sendMessage({
+      type: 'VERIFY_CUSTOM_COMMENT',
+      platform: 'weibo',
+      authorName: 'SomeoneElse',
+      text: 'Nice post!',
+    }),
+  );
+  assert.deepEqual(verifyKeys, ['settings', 'selfAccounts']);
+
+  const clearOffenderSingleKeys = await captureKeys(() =>
+    sendMessage({ type: 'CLEAR_OFFENDER_HISTORY', platform: 'weibo', authorUid: 'tuid_1' }),
+  );
+  assert.deepEqual(clearOffenderSingleKeys, ['offenderHistory']);
+
+  const clearOffenderAllKeys = await captureKeys(() =>
+    sendMessage({ type: 'CLEAR_OFFENDER_HISTORY', all: true }),
+  );
+  assert.deepEqual(clearOffenderAllKeys, []);
+
+  const clearLogsKeys = await captureKeys(() => sendMessage({ type: 'CLEAR_LOGS' }));
+  assert.deepEqual(clearLogsKeys, []);
+
+  const unknownMsgKeys = await captureKeys(() => sendMessage({ type: 'NO_SUCH_MESSAGE' }));
+  assert.deepEqual(unknownMsgKeys, ['settings']);
+
+  // EXPORT_DEBUG_LOGS must still read full state and debugLogs for complete diagnostics.
+  const exportKeys = await captureKeys(() => sendMessage({ type: 'EXPORT_DEBUG_LOGS' }));
+  assert.ok(exportKeys.includes('debugLogs'), 'EXPORT_DEBUG_LOGS must read debugLogs');
+  assert.ok(exportKeys.includes('queue') && exportKeys.includes('seenIds') && exportKeys.includes('offenderHistory'));
+});
+
+test('debugLogCount tracking avoids debugLogs reads in GET_STATE and includeTrolls skips offenderHistory & computePotentialTrolls', async () => {
+  const files = buildExtensionFiles();
+  const readLog: Array<{ keys: string[]; bytes: number }> = [];
+  const { sendMessage, store } = bootBackgroundSandbox(files, {
+    onStorageGet: (keys, bytes) => readLog.push({ keys, bytes }),
+  });
+
+  // Allow async sw.wakeup debug check from boot to settle before seeding legacy state.
+  await new Promise((r) => setTimeout(r, 10));
+
+  const seeded = buildMaxSizeDataset();
+  store.settings = { enabled: true, debugMode: false, language: 'en' };
+  store.offenderHistory = seeded.offenderHistory;
+  // Legacy profile: debugLogs exists, debugLogCount is missing.
+  store.debugLogs = seeded.debugLogs.slice(0, 42);
+  delete store.debugLogCount;
+
+  // First GET_STATE performs one-time fallback read of debugLogs and persists debugLogCount.
+  readLog.length = 0;
+  const legacyRes = await sendMessage({ type: 'GET_STATE', includeTrolls: false });
+  assert.equal(legacyRes.ok, true);
+  assert.equal(legacyRes.debugLogCount, 42);
+  assert.equal(store.debugLogCount, 42);
+  assert.equal('potentialTrolls' in legacyRes, false, 'includeTrolls: false should omit potentialTrolls');
+  const firstReadKeys = readLog.flatMap((r) => r.keys);
+  assert.equal(firstReadKeys.includes('debugLogs'), true, 'Legacy profile should fallback-read debugLogs once');
+  assert.equal(firstReadKeys.includes('offenderHistory'), false, 'includeTrolls: false must not read offenderHistory');
+
+  // Second GET_STATE reads zero debugLogs entries.
+  readLog.length = 0;
+  const fastRes = await sendMessage({ type: 'GET_STATE', includeTrolls: false });
+  assert.equal(fastRes.ok, true);
+  assert.equal(fastRes.debugLogCount, 42);
+  const secondReadKeys = readLog.flatMap((r) => r.keys);
+  assert.equal(secondReadKeys.includes('debugLogs'), false, 'Initialized GET_STATE must not read debugLogs');
+  assert.equal(secondReadKeys.includes('debugLogCount'), true);
+  assert.equal(secondReadKeys.includes('offenderHistory'), false);
+
+  // Enable debugMode and verify APPEND_DEBUG_LOG updates debugLogCount.
+  await sendMessage({ type: 'UPDATE_SETTINGS', settings: { debugMode: true } });
+  await sendMessage({ type: 'APPEND_DEBUG_LOG', level: 'info', source: 'ui', event: 'ui.test_entry' });
+  assert.equal(typeof store.debugLogCount, 'number');
+  assert.equal(store.debugLogCount, (store.debugLogs as unknown[]).length);
+  assert.ok((store.debugLogCount as number) >= 43);
+
+  // CLEAR_DEBUG_LOGS resets debugLogCount to 0.
+  await sendMessage({ type: 'CLEAR_DEBUG_LOGS' });
+  assert.equal(store.debugLogCount, 0);
+  assert.deepEqual(store.debugLogs, []);
+
+  // Turn off debugMode so GET_STATE does not append msg.handled during read-key verification.
+  await sendMessage({ type: 'UPDATE_SETTINGS', settings: { debugMode: false } });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // GET_STATE with default includeTrolls (omitted => true) reads offenderHistory and computes potentialTrolls.
+  readLog.length = 0;
+  const withTrollsRes = await sendMessage({ type: 'GET_STATE' });
+  assert.equal(withTrollsRes.ok, true);
+  assert.equal(withTrollsRes.debugLogCount, 0);
+  assert.ok(Array.isArray(withTrollsRes.potentialTrolls) && withTrollsRes.potentialTrolls.length > 0);
+  const trollReadKeys = readLog.flatMap((r) => r.keys);
+  assert.equal(trollReadKeys.includes('offenderHistory'), true);
+  assert.equal(trollReadKeys.includes('debugLogs'), false);
+});
+
+test('popup.js memoizes applyDomI18n and updates debugLogCount in logPopupDebugDirectly', async () => {
+  const files = buildExtensionFiles();
+  const i18nJs = files.find((f) => f.path === 'i18n.js')!.content;
+  const popupHtml = files.find((f) => f.path === 'popup.html')!.content;
+  const popupJs = files.find((f) => f.path === 'popup.js')!.content;
+
+  const store: Record<string, unknown> = {
+    settings: { enabled: true, debugMode: true, language: 'en', apiKey: 'k' },
+    stats: { scanned: 5, deleted: 1, hidden: 0, collapsed: 0, flagged: 1, kept: 3 },
+    logs: [],
+    platformAuth: { weibo: true, x: false, jike: false, threads: false },
+    debugLogs: [],
+    debugLogCount: 0,
+  };
+
+  const makeEl = (id = '') => ({
+    id,
+    checked: false,
+    disabled: false,
+    hidden: false,
+    textContent: '',
+    innerHTML: '',
+    className: '',
+    dataset: {} as Record<string, string>,
+    addEventListener: () => {},
+    appendChild: () => {},
+  });
+  const elements = new Map<string, ReturnType<typeof makeEl>>();
+  for (const m of popupHtml.matchAll(/id="([^"]+)"/g)) {
+    elements.set(m[1], makeEl(m[1]));
+  }
+
+  let applyDomCalls = 0;
+  let popupMsgCount = 0;
+  const popupCtx: Record<string, unknown> = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    Promise,
+    requestAnimationFrame: (cb: () => void) => cb(),
+    navigator: { language: 'en-US' },
+    window: { addEventListener: () => {} },
+    document: {
+      title: '',
+      documentElement: { lang: 'zh-CN' },
+      getElementById: (id: string) => elements.get(id) || makeEl(id),
+      querySelectorAll: () => [],
+      createElement: () => makeEl(),
+      createTextNode: (t: string) => ({ textContent: t }),
+    },
+    chrome: {
+      i18n: { getUILanguage: () => 'en-US' },
+      storage: {
+        local: {
+          get: async (keys: string[]) => {
+            const out: Record<string, unknown> = {};
+            for (const k of keys) if (k in store) out[k] = structuredClone(store[k]);
+            return out;
+          },
+          set: async (patch: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(patch)) store[k] = structuredClone(v);
+          },
+        },
+      },
+      runtime: {
+        getURL: (p: string) => `chrome-extension://test/${p}`,
+        sendMessage: async (msg: { type: string }) => {
+          popupMsgCount += 1;
+          if (msg.type === 'GET_POPUP_STATE') {
+            return {
+              ok: true,
+              settings: store.settings,
+              stats: store.stats,
+              logs: [],
+              platformAuth: store.platformAuth,
+              lastCheckAt: null,
+              lastError: null,
+            };
+          }
+          return { ok: true };
+        },
+      },
+      tabs: { create: () => {} },
+    },
+  };
+  popupCtx.globalThis = popupCtx;
+  const ctx = vm.createContext(popupCtx);
+  vm.runInContext(i18nJs, ctx, { filename: 'i18n.js' });
+  const origApply = (ctx.CG_I18N as { applyDomI18n: (lang: string, doc?: unknown) => void }).applyDomI18n;
+  (ctx.CG_I18N as { applyDomI18n: (lang: string, doc?: unknown) => void }).applyDomI18n = (
+    lang: string,
+    doc?: unknown,
+  ) => {
+    applyDomCalls += 1;
+    return origApply(lang, doc);
+  };
+
+  vm.runInContext(popupJs, ctx, { filename: 'popup.js' });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(popupMsgCount, 1);
+  // Boot ran applyDomI18n once; cache render + GET_POPUP_STATE sync had unchanged locale => 0 extra passes.
+  assert.equal(applyDomCalls, 1, `Expected 1 applyDomI18n call on unchanged locale, got ${applyDomCalls}`);
+  assert.equal(typeof store.debugLogCount, 'number');
+  assert.equal(store.debugLogCount, (store.debugLogs as unknown[]).length);
+
+  // Changing language triggers applyDomI18n once more.
+  (ctx.renderStatePayload as (p: Record<string, unknown>) => void)({
+    settings: { ...(store.settings as Record<string, unknown>), language: 'ja' },
+    stats: store.stats,
+    logs: [],
+    platformAuth: store.platformAuth,
+  });
+  assert.equal(applyDomCalls, 2);
+  // Repeating with same 'ja' locale runs 0 additional passes.
+  (ctx.renderStatePayload as (p: Record<string, unknown>) => void)({
+    settings: { ...(store.settings as Record<string, unknown>), language: 'ja' },
+    stats: store.stats,
+    logs: [],
+    platformAuth: store.platformAuth,
+  });
+  assert.equal(applyDomCalls, 2);
+});
+
+test('options.js memoizes applyDomI18n, renders only active tab on refreshState, and lazily renders dirty tabs on switchPage and language change', async () => {
+  const files = buildExtensionFiles();
+  const { sendMessage, store } = bootBackgroundSandbox(files);
+  const seeded = buildMaxSizeDataset();
+  store.settings = { enabled: true, language: 'en', debugMode: false, apiKey: 'opt-key' };
+  store.queue = seeded.queue.slice(0, 15);
+  store.logs = seeded.logs.slice(0, 10);
+  store.offenderHistory = seeded.offenderHistory.slice(0, 40);
+  store.debugLogCount = 17;
+
+  const i18nJs = files.find((f) => f.path === 'i18n.js')!.content;
+  const optionsHtml = files.find((f) => f.path === 'options.html')!.content;
+  const optionsJs = files.find((f) => f.path === 'options.js')!.content;
+
+  type StubEl = {
+    id: string;
+    value: string;
+    checked: boolean;
+    disabled: boolean;
+    hidden: boolean;
+    textContent: string;
+    innerHTML: string;
+    className: string;
+    style: Record<string, string>;
+    dataset: Record<string, string>;
+    classList: { add: (...c: string[]) => void; remove: (...c: string[]) => void; toggle: (c: string, f?: boolean) => void };
+    listeners: Record<string, Array<(ev: Record<string, unknown>) => unknown>>;
+    addEventListener: (ev: string, fn: (ev: Record<string, unknown>) => unknown) => void;
+    appendChild: (child: unknown) => void;
+    querySelectorAll: () => StubEl[];
+    querySelector: () => StubEl | null;
+    getAttribute: (name: string) => string | null;
+    setAttribute: (name: string, val: string) => void;
+  };
+  const makeEl = (id = ''): StubEl => {
+    const attrs: Record<string, string> = {};
+    const el: StubEl = {
+      id,
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      textContent: '',
+      innerHTML: '',
+      className: '',
+      style: {},
+      dataset: {},
+      listeners: {},
+      classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+      addEventListener: (ev, fn) => {
+        if (!el.listeners[ev]) el.listeners[ev] = [];
+        el.listeners[ev].push(fn);
+      },
+      appendChild: () => {},
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      getAttribute: (n) => (n in attrs ? attrs[n] : null),
+      setAttribute: (n, v) => {
+        attrs[n] = v;
+      },
+    };
+    return el;
+  };
+
+  const elements = new Map<string, StubEl>();
+  for (const m of optionsHtml.matchAll(/id="([^"]+)"/g)) {
+    elements.set(m[1], makeEl(m[1]));
+  }
+
+  let applyDomCalls = 0;
+  const sentGetStateMessages: Array<Record<string, unknown>> = [];
+  const optionsCtx: Record<string, unknown> = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    URL,
+    Blob,
+    Promise,
+    Set,
+    Map,
+    navigator: { language: 'en-US' },
+    location: { hash: '#queue' },
+    history: {
+      replaceState: (_s: unknown, _t: string, url: string) => {
+        (optionsCtx.location as { hash: string }).hash = url;
+      },
+    },
+    confirm: () => true,
+    document: {
+      title: '',
+      documentElement: { lang: 'zh-CN' },
+      getElementById: (id: string) => elements.get(id) || makeEl(id),
+      querySelectorAll: () => [],
+      createElement: () => makeEl(),
+      createTextNode: (t: string) => ({ textContent: t }),
+    },
+    chrome: {
+      i18n: { getUILanguage: () => 'en-US' },
+      permissions: { contains: async () => true, request: async () => true },
+      runtime: {
+        sendMessage: async (msg: Record<string, unknown>) => {
+          if (msg.type === 'GET_STATE') sentGetStateMessages.push(msg);
+          return sendMessage(msg);
+        },
+      },
+    },
+  };
+  optionsCtx.globalThis = optionsCtx;
+  const ctx = vm.createContext(optionsCtx);
+  vm.runInContext(i18nJs, ctx, { filename: 'i18n.js' });
+  const origApply = (ctx.CG_I18N as { applyDomI18n: (lang: string, doc?: unknown) => void }).applyDomI18n;
+  (ctx.CG_I18N as { applyDomI18n: (lang: string, doc?: unknown) => void }).applyDomI18n = (
+    lang: string,
+    doc?: unknown,
+  ) => {
+    applyDomCalls += 1;
+    return origApply(lang, doc);
+  };
+
+  // Instrument renderers after options.js defines them by wrapping before boot calls would be complex,
+  // so run options.js first, await initial refreshState, then wrap renderers to count exact calls.
+  vm.runInContext(optionsJs, ctx, { filename: 'options.js' });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Initial boot ran applyLanguage('auto') => 'en' (1 call), then refreshState got language:'en' => 0 extra passes.
+  assert.equal(applyDomCalls, 1, `Expected 1 applyDomI18n pass on boot, got ${applyDomCalls}`);
+  assert.equal(sentGetStateMessages.length, 1);
+  assert.equal(sentGetStateMessages[0].includeTrolls, false, 'Initial refreshState on #queue should pass includeTrolls: false');
+  assert.ok(elements.get('debugLogCountHint')!.textContent.includes('17'));
+
+  // Wrap renderers in VM context to count exact invocations.
+  vm.runInContext(
+    `
+    globalThis.__renderCounts = { sidebar: 0, queue: 0, trolls: 0, logs: 0, settings: 0 };
+    const _origSidebar = renderSidebarAndKpis;
+    renderSidebarAndKpis = function (...a) { globalThis.__renderCounts.sidebar += 1; return _origSidebar.apply(this, a); };
+    const _origQueue = renderQueue;
+    renderQueue = function (...a) { globalThis.__renderCounts.queue += 1; return _origQueue.apply(this, a); };
+    const _origTrolls = renderTrolls;
+    renderTrolls = function (...a) { globalThis.__renderCounts.trolls += 1; return _origTrolls.apply(this, a); };
+    const _origLogs = renderLogs;
+    renderLogs = function (...a) { globalThis.__renderCounts.logs += 1; return _origLogs.apply(this, a); };
+    const _origSettings = hydrateSettingsForm;
+    hydrateSettingsForm = function (...a) { globalThis.__renderCounts.settings += 1; return _origSettings.apply(this, a); };
+    `,
+    ctx,
+  );
+  const counts = ctx.__renderCounts as Record<string, number>;
+
+  // 1) refreshState on active #queue with unchanged locale: 0 applyDomI18n passes, only sidebar + queue render.
+  store.debugLogCount = 29;
+  await (ctx.refreshState as () => Promise<void>)();
+  assert.equal(applyDomCalls, 1, 'refreshState with unchanged locale must run 0 applyDomI18n passes');
+  assert.deepEqual({ ...counts }, { sidebar: 1, queue: 1, trolls: 0, logs: 0, settings: 0 });
+  assert.ok(elements.get('debugLogCountHint')!.textContent.includes('29'), 'Dynamic debugLogCountHint must still update');
+
+  // 2) Switching to dirty logs tab renders logs immediately and clears dirty flag.
+  await (ctx.switchPage as (p: string) => unknown)('logs');
+  assert.deepEqual({ ...counts }, { sidebar: 1, queue: 1, trolls: 0, logs: 1, settings: 0 });
+  // Switching back to clean queue and clean logs renders nothing.
+  await (ctx.switchPage as (p: string) => unknown)('queue');
+  await (ctx.switchPage as (p: string) => unknown)('logs');
+  assert.deepEqual({ ...counts }, { sidebar: 1, queue: 1, trolls: 0, logs: 1, settings: 0 });
+
+  // 3) Switching to trolls fetches GET_STATE({ includeTrolls: true }) and renders trolls.
+  await (ctx.switchPage as (p: string) => Promise<void>)('trolls');
+  const lastGetState = sentGetStateMessages[sentGetStateMessages.length - 1];
+  assert.equal(lastGetState.includeTrolls, true, 'Switching to trolls must request includeTrolls: true');
+  assert.equal(counts.trolls, 1);
+
+  // 4) Switching language via languageSelect updates active tab and marks hidden tabs dirty.
+  await (ctx.switchPage as (p: string) => unknown)('settings');
+  assert.equal(counts.settings, 1);
+  const langSelect = elements.get('languageSelect')!;
+  langSelect.value = 'zh';
+  for (const fn of langSelect.listeners.change || []) {
+    await fn({ target: langSelect });
+  }
+  assert.equal(applyDomCalls, 2, 'Changing language must run applyDomI18n once');
+  assert.equal(counts.settings, 2, 'Active settings tab re-rendered in new language');
+  assert.equal(counts.queue, 1, 'Hidden queue tab should stay deferred until opened');
+  await (ctx.switchPage as (p: string) => unknown)('queue');
+  assert.equal(counts.queue, 2, 'Hidden queue tab re-rendered in new language upon opening');
+
+  // 5) Switching language via obLangToggleBtn updates active tab and marks hidden tabs dirty.
+  const obLangBtn = elements.get('obLangToggleBtn')!;
+  for (const fn of obLangBtn.listeners.click || []) {
+    await fn({});
+  }
+  assert.equal(applyDomCalls, 3);
+  assert.equal(counts.queue, 3, 'Active queue tab updated immediately on obLangToggleBtn click');
+  await (ctx.switchPage as (p: string) => unknown)('logs');
+  assert.equal(counts.logs, 2, 'Hidden logs tab re-rendered in new language upon opening');
+});
+
+test('benchmark on max-size dataset (250 queue, 300 logs, 1000 seenIds, 2000 offenderHistory, 500 debugLogs) shows major reductions in storage bytes and latency', async () => {
+  const files = buildExtensionFiles();
+  let bytesRead = 0;
+  const { sendMessage, store } = bootBackgroundSandbox(files, {
+    onStorageGet: (_keys, bytes) => {
+      bytesRead += bytes;
+    },
+  });
+
+  const seeded = buildMaxSizeDataset();
+  store.settings = {
+    enabled: true,
+    debugMode: false,
+    language: 'en',
+    apiKey: 'bench-key',
+    platforms: {
+      weibo: { enabled: true, mode: 'spare' },
+      x: { enabled: false, mode: 'spare' },
+      jike: { enabled: false, mode: 'spare' },
+      threads: { enabled: false, mode: 'spare' },
+    },
+  };
+  store.queue = seeded.queue;
+  store.logs = seeded.logs;
+  store.seenIds = seeded.seenIds;
+  store.offenderHistory = seeded.offenderHistory;
+  store.debugLogs = seeded.debugLogs;
+  store.debugLogCount = seeded.debugLogs.length;
+  store.stats = { scanned: 250, deleted: 60, hidden: 20, collapsed: 10, flagged: 50, kept: 110 };
+  store.platformAuth = { weibo: true, x: false, jike: false, threads: false };
+  store.selfAccounts = { weibo: { uid: '123456', name: 'DemoBlogger' }, x: {}, jike: {}, threads: {} };
+
+  // Baseline full 15-key + debugLogs byte size
+  const all15Bytes = Buffer.byteLength(
+    JSON.stringify({
+      settings: store.settings,
+      seenIds: store.seenIds,
+      queue: store.queue,
+      logs: store.logs,
+      offenderHistory: store.offenderHistory,
+      stats: store.stats,
+      lastCheckAt: null,
+      lastError: null,
+      platformErrors: {},
+      platformAuth: store.platformAuth,
+      selfAccounts: store.selfAccounts,
+      jikeAccessToken: '',
+      jikeRefreshToken: '',
+      baselineInitialized: true,
+      onboardingCompleted: true,
+    }),
+    'utf8',
+  );
+  const all15PlusDebugBytes =
+    all15Bytes + Buffer.byteLength(JSON.stringify({ debugLogs: store.debugLogs }), 'utf8');
+
+  bytesRead = 0;
+  const popupStart = performance.now();
+  const popupRes = await sendMessage({ type: 'GET_POPUP_STATE' });
+  const popupMs = performance.now() - popupStart;
+  const popupBytes = bytesRead;
+  assert.equal(popupRes.ok, true);
+
+  bytesRead = 0;
+  const stateStart = performance.now();
+  const stateRes = await sendMessage({ type: 'GET_STATE', includeTrolls: false });
+  const stateMs = performance.now() - stateStart;
+  const stateNoTrollsBytes = bytesRead;
+  assert.equal(stateRes.ok, true);
+
+  bytesRead = 0;
+  const stateTrollsStart = performance.now();
+  const stateTrollsRes = await sendMessage({ type: 'GET_STATE', includeTrolls: true });
+  const stateTrollsMs = performance.now() - stateTrollsStart;
+  const stateWithTrollsBytes = bytesRead;
+  assert.equal(stateTrollsRes.ok, true);
+
+  console.log(
+    `[benchmark:max-dataset] baseline15=${all15Bytes}B baseline15+debug=${all15PlusDebugBytes}B | ` +
+      `GET_POPUP_STATE=${popupBytes}B (${popupMs.toFixed(2)}ms, -${(((all15Bytes - popupBytes) / all15Bytes) * 100).toFixed(1)}%) | ` +
+      `GET_STATE(noTrolls)=${stateNoTrollsBytes}B (${stateMs.toFixed(2)}ms, -${(((all15PlusDebugBytes - stateNoTrollsBytes) / all15PlusDebugBytes) * 100).toFixed(1)}%) | ` +
+      `GET_STATE(withTrolls)=${stateWithTrollsBytes}B (${stateTrollsMs.toFixed(2)}ms, -${(((all15PlusDebugBytes - stateWithTrollsBytes) / all15PlusDebugBytes) * 100).toFixed(1)}%)`,
+  );
+
+  assert.ok(popupBytes < all15Bytes * 0.25, `Expected GET_POPUP_STATE bytes (${popupBytes}) < 25% of baseline (${all15Bytes})`);
+  assert.ok(
+    stateNoTrollsBytes < all15PlusDebugBytes * 0.35,
+    `Expected GET_STATE(includeTrolls:false) bytes (${stateNoTrollsBytes}) < 35% of baseline (${all15PlusDebugBytes})`,
+  );
+  assert.ok(
+    stateWithTrollsBytes < all15PlusDebugBytes,
+    `Expected GET_STATE(includeTrolls:true) bytes (${stateWithTrollsBytes}) < baseline (${all15PlusDebugBytes})`,
+  );
+  assert.ok(popupMs < 500, `Expected GET_POPUP_STATE latency (${popupMs.toFixed(2)}ms) well below 2500ms timeout`);
 });

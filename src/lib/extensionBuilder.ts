@@ -487,7 +487,8 @@ function appendDebugLog(level, source, event, detail = null, durationMs = null) 
       const stored = await chrome.storage.local.get(['debugLogs']);
       const list = Array.isArray(stored.debugLogs) ? stored.debugLogs : [];
       list.unshift(entry);
-      await chrome.storage.local.set({ debugLogs: list.slice(0, MAX_DEBUG_LOGS) });
+      const nextLogs = list.slice(0, MAX_DEBUG_LOGS);
+      await chrome.storage.local.set({ debugLogs: nextLogs, debugLogCount: nextLogs.length });
     })
     .catch(() => {});
   return debugLogWriteChain;
@@ -737,61 +738,99 @@ async function ensurePlatformHeaderRules() {
   }
 }
 
-async function getState() {
-  const stored = await chrome.storage.local.get([
-    'settings',
-    'seenIds',
-    'queue',
-    'logs',
-    'offenderHistory',
-    'stats',
-    'lastCheckAt',
-    'lastError',
-    'platformErrors',
-    'platformAuth',
-    'selfAccounts',
-    'jikeAccessToken',
-    'jikeRefreshToken',
-    'baselineInitialized',
-    'onboardingCompleted',
-  ]);
-  const rawSettings = stored.settings || {};
-  const decisionProvider = normalizeProviderSettings(rawSettings.decisionProvider, rawSettings.apiKey);
-  const rawPoll = Number(rawSettings.pollIntervalMinutes);
-  const pollIntervalMinutes = [1, 5, 10, 15].includes(rawPoll)
-    ? rawPoll
-    : DEFAULT_SETTINGS.pollIntervalMinutes;
-  const settings = {
-    ...DEFAULT_SETTINGS,
-    ...rawSettings,
-    language: ['auto', 'zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'].includes(rawSettings.language) ? rawSettings.language : DEFAULT_SETTINGS.language,
-    decisionProvider,
-    apiKey: decisionProvider.providers[decisionProvider.activeProvider]?.apiKey || '',
-    pollIntervalMinutes,
-    autoWhitelistSelf:
-      typeof rawSettings.autoWhitelistSelf === 'boolean' ? rawSettings.autoWhitelistSelf : true,
-    debugMode: Boolean(rawSettings.debugMode),
-    platforms: normalizePlatforms(rawSettings.platforms, rawSettings.dryRun),
-  };
-  debugModeCached = settings.debugMode;
-  return {
-    settings,
-    seenIds: Array.isArray(stored.seenIds) ? stored.seenIds : [],
-    queue: Array.isArray(stored.queue) ? stored.queue : [],
-    logs: Array.isArray(stored.logs) ? stored.logs : [],
-    offenderHistory: Array.isArray(stored.offenderHistory) ? stored.offenderHistory : [],
-    stats: stored.stats || { scanned: 0, deleted: 0, hidden: 0, collapsed: 0, flagged: 0, kept: 0 },
-    lastCheckAt: stored.lastCheckAt || null,
-    lastError: stored.lastError || null,
-    platformErrors: { weibo: null, x: null, jike: null, threads: null, ...(stored.platformErrors || {}) },
-    platformAuth: { weibo: false, x: false, jike: false, threads: false, ...(stored.platformAuth || {}) },
-    selfAccounts: { weibo: {}, x: {}, jike: {}, threads: {}, ...(stored.selfAccounts || {}) },
-    jikeAccessToken: stored.jikeAccessToken || '',
-    jikeRefreshToken: stored.jikeRefreshToken || '',
-    baselineInitialized: Boolean(stored.baselineInitialized),
-    onboardingCompleted:
-      typeof stored.onboardingCompleted === 'boolean' ? stored.onboardingCompleted : true,
-  };
+const ALL_STATE_KEYS = [
+  'settings',
+  'seenIds',
+  'queue',
+  'logs',
+  'offenderHistory',
+  'stats',
+  'lastCheckAt',
+  'lastError',
+  'platformErrors',
+  'platformAuth',
+  'selfAccounts',
+  'jikeAccessToken',
+  'jikeRefreshToken',
+  'baselineInitialized',
+  'onboardingCompleted',
+];
+
+async function getState(keys = null) {
+  const requestedKeys = Array.isArray(keys) ? keys : ALL_STATE_KEYS;
+  if (requestedKeys.length === 0) {
+    return {};
+  }
+  const stored = await chrome.storage.local.get(requestedKeys);
+  const keySet = new Set(requestedKeys);
+  const result = {};
+
+  if (keySet.has('settings')) {
+    const rawSettings = stored.settings || {};
+    const decisionProvider = normalizeProviderSettings(rawSettings.decisionProvider, rawSettings.apiKey);
+    const rawPoll = Number(rawSettings.pollIntervalMinutes);
+    const pollIntervalMinutes = [1, 5, 10, 15].includes(rawPoll)
+      ? rawPoll
+      : DEFAULT_SETTINGS.pollIntervalMinutes;
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      ...rawSettings,
+      language: ['auto', 'zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'].includes(rawSettings.language) ? rawSettings.language : DEFAULT_SETTINGS.language,
+      decisionProvider,
+      apiKey: decisionProvider.providers[decisionProvider.activeProvider]?.apiKey || '',
+      pollIntervalMinutes,
+      autoWhitelistSelf:
+        typeof rawSettings.autoWhitelistSelf === 'boolean' ? rawSettings.autoWhitelistSelf : true,
+      debugMode: Boolean(rawSettings.debugMode),
+      platforms: normalizePlatforms(rawSettings.platforms, rawSettings.dryRun),
+    };
+    debugModeCached = settings.debugMode;
+    result.settings = settings;
+  }
+  if (keySet.has('seenIds')) {
+    result.seenIds = Array.isArray(stored.seenIds) ? stored.seenIds : [];
+  }
+  if (keySet.has('queue')) {
+    result.queue = Array.isArray(stored.queue) ? stored.queue : [];
+  }
+  if (keySet.has('logs')) {
+    result.logs = Array.isArray(stored.logs) ? stored.logs : [];
+  }
+  if (keySet.has('offenderHistory')) {
+    result.offenderHistory = Array.isArray(stored.offenderHistory) ? stored.offenderHistory : [];
+  }
+  if (keySet.has('stats')) {
+    result.stats = stored.stats || { scanned: 0, deleted: 0, hidden: 0, collapsed: 0, flagged: 0, kept: 0 };
+  }
+  if (keySet.has('lastCheckAt')) {
+    result.lastCheckAt = stored.lastCheckAt || null;
+  }
+  if (keySet.has('lastError')) {
+    result.lastError = stored.lastError || null;
+  }
+  if (keySet.has('platformErrors')) {
+    result.platformErrors = { weibo: null, x: null, jike: null, threads: null, ...(stored.platformErrors || {}) };
+  }
+  if (keySet.has('platformAuth')) {
+    result.platformAuth = { weibo: false, x: false, jike: false, threads: false, ...(stored.platformAuth || {}) };
+  }
+  if (keySet.has('selfAccounts')) {
+    result.selfAccounts = { weibo: {}, x: {}, jike: {}, threads: {}, ...(stored.selfAccounts || {}) };
+  }
+  if (keySet.has('jikeAccessToken')) {
+    result.jikeAccessToken = stored.jikeAccessToken || '';
+  }
+  if (keySet.has('jikeRefreshToken')) {
+    result.jikeRefreshToken = stored.jikeRefreshToken || '';
+  }
+  if (keySet.has('baselineInitialized')) {
+    result.baselineInitialized = Boolean(stored.baselineInitialized);
+  }
+  if (keySet.has('onboardingCompleted')) {
+    result.onboardingCompleted =
+      typeof stored.onboardingCompleted === 'boolean' ? stored.onboardingCompleted : true;
+  }
+  return result;
 }
 
 function getPollLeaseStorage() {
@@ -901,10 +940,10 @@ async function releasePollLease(ownerId) {
   });
 }
 
-function withStateMutation(mutator) {
+function withStateMutation(mutator, keys = null) {
   const runCommit = async () => {
     const execute = async () => {
-      const state = await getState();
+      const state = await getState(keys);
       const outcome = await mutator(state);
       if (outcome && typeof outcome === 'object' && ('patch' in outcome || 'value' in outcome)) {
         if (
@@ -4991,7 +5030,7 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   await ensurePlatformHeaderRules();
-  const { settings } = await getState();
+  const { settings } = await getState(['settings']);
   if (details?.reason === 'install') {
     const initialSettings = { ...settings, enabled: false };
     await chrome.storage.local.set({
@@ -5007,7 +5046,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 
 chrome.runtime.onStartup.addListener(async () => {
   await ensurePlatformHeaderRules();
-  const { settings } = await getState();
+  const { settings } = await getState(['settings']);
   await scheduleAlarm(settings.pollIntervalMinutes);
 });
 
@@ -5051,14 +5090,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
       if (message?.type === 'X_SELF_CAPTURED' && message.handle) {
         const handle = String(message.handle);
-        await withStateMutation((state) => ({
-          patch: {
-            selfAccounts: {
-              ...state.selfAccounts,
-              x: { ...(state.selfAccounts.x || {}), name: handle },
+        await withStateMutation(
+          (state) => ({
+            patch: {
+              selfAccounts: {
+                ...state.selfAccounts,
+                x: { ...(state.selfAccounts.x || {}), name: handle },
+              },
             },
-          },
-        }));
+          }),
+          ['selfAccounts'],
+        );
         sendResponse({ ok: true });
         return;
       }
@@ -5117,13 +5159,22 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
       if (message?.type === 'CLEAR_DEBUG_LOGS') {
         await debugLogWriteChain;
-        await chrome.storage.local.set({ debugLogs: [] });
+        await chrome.storage.local.set({ debugLogs: [], debugLogCount: 0 });
         sendResponse({ ok: true });
         return;
       }
 
       if (message?.type === 'GET_POPUP_STATE') {
-        const state = await getState();
+        const state = await getState([
+          'settings',
+          'stats',
+          'logs',
+          'platformAuth',
+          'selfAccounts',
+          'jikeAccessToken',
+          'lastCheckAt',
+          'lastError',
+        ]);
         const authInfo = await getAllPlatformAuth(state.jikeAccessToken, state.selfAccounts, {
           skipNetworkProbe: true,
           onlyEnabled: state.settings.platforms,
@@ -5141,12 +5192,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           platformAuth.jike !== state.platformAuth?.jike ||
           platformAuth.threads !== state.platformAuth?.threads;
         if (authChanged) {
-          withStateMutation((freshState) => ({
-            patch: {
-              platformAuth,
-              selfAccounts: mergeSelfAccounts(freshState.selfAccounts, authInfo.selfAccounts),
-            },
-          })).catch(() => {});
+          withStateMutation(
+            (freshState) => ({
+              patch: {
+                platformAuth,
+                selfAccounts: mergeSelfAccounts(freshState.selfAccounts, authInfo.selfAccounts),
+              },
+            }),
+            ['selfAccounts'],
+          ).catch(() => {});
         }
         sendResponse({
           ok: true,
@@ -5162,14 +5216,31 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       if (message?.type === 'GET_STATE') {
-        const state = await getState();
+        const includeTrolls = message.includeTrolls !== false;
+        const stateKeys = [
+          'settings',
+          'queue',
+          'logs',
+          'stats',
+          'platformAuth',
+          'selfAccounts',
+          'platformErrors',
+          'lastCheckAt',
+          'lastError',
+          'onboardingCompleted',
+          'jikeAccessToken',
+        ];
+        if (includeTrolls) {
+          stateKeys.push('offenderHistory');
+        }
+        const state = await getState(stateKeys);
         const refreshAuth = Boolean(message.refreshAuth);
         const [authInfo, debugMeta] = await Promise.all([
           getAllPlatformAuth(state.jikeAccessToken, state.selfAccounts, {
             skipTabProbe: !refreshAuth,
             skipNetworkProbe: !refreshAuth,
           }),
-          chrome.storage.local.get(['debugLogs']),
+          chrome.storage.local.get(['debugLogCount']),
         ]);
         const platformAuth = {
           weibo: authInfo.weibo,
@@ -5177,24 +5248,32 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           jike: authInfo.jike,
           threads: authInfo.threads,
         };
-        const debugLogCount = Array.isArray(debugMeta.debugLogs) ? debugMeta.debugLogs.length : 0;
-        withStateMutation((freshState) => ({
-          patch: {
-            platformAuth,
-            selfAccounts: mergeSelfAccounts(freshState.selfAccounts, authInfo.selfAccounts),
-          },
-        })).catch(() => {});
-        const potentialTrolls = computePotentialTrolls(
-          state.offenderHistory,
-          state.settings,
-          authInfo.selfAccounts,
-        );
+        let debugLogCount;
+        if (typeof debugMeta.debugLogCount === 'number' && Number.isFinite(debugMeta.debugLogCount)) {
+          debugLogCount = debugMeta.debugLogCount;
+        } else {
+          const fallbackDebug = await chrome.storage.local.get(['debugLogs']);
+          debugLogCount = Array.isArray(fallbackDebug.debugLogs) ? fallbackDebug.debugLogs.length : 0;
+          await chrome.storage.local.set({ debugLogCount }).catch(() => {});
+        }
+        withStateMutation(
+          (freshState) => ({
+            patch: {
+              platformAuth,
+              selfAccounts: mergeSelfAccounts(freshState.selfAccounts, authInfo.selfAccounts),
+            },
+          }),
+          ['selfAccounts'],
+        ).catch(() => {});
+        const potentialTrolls = includeTrolls
+          ? computePotentialTrolls(state.offenderHistory, state.settings, authInfo.selfAccounts)
+          : undefined;
         sendResponse({
           ok: true,
           settings: state.settings,
           queue: state.queue,
           logs: state.logs,
-          potentialTrolls,
+          ...(includeTrolls ? { potentialTrolls } : {}),
           stats: state.stats,
           platformAuth,
           selfAccounts: authInfo.selfAccounts,
@@ -5204,7 +5283,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           onboardingCompleted: state.onboardingCompleted,
           debugLogCount,
         });
-        appendDebugLog('info', 'message', 'msg.handled', { type: msgType, refreshAuth }, Date.now() - msgStartedAt);
+        appendDebugLog('info', 'message', 'msg.handled', { type: msgType, refreshAuth, includeTrolls }, Date.now() - msgStartedAt);
         return;
       }
 
@@ -5434,7 +5513,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       if (message?.type === 'VERIFY_CUSTOM_COMMENT') {
-        const state = await getState();
+        const state = await getState(['settings', 'selfAccounts']);
         const platform = ['weibo', 'x', 'jike', 'threads'].includes(message.platform)
           ? message.platform
           : 'weibo';
@@ -5472,7 +5551,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       if (message?.type === 'TEST_API_KEY') {
-        const state = await getState();
+        const state = await getState(['settings']);
         const active = getActiveProviderConfig(state.settings);
         const targetProviderId = ['gemini', 'openai', 'jev'].includes(message.providerId)
           ? message.providerId
@@ -5567,7 +5646,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                   : state.onboardingCompleted,
             },
           };
-        });
+        }, ['settings', 'onboardingCompleted']);
         await scheduleAlarm(committed.next.pollIntervalMinutes, { runSoon: committed.turnedOnWithKey });
         await appendDebugLog('info', 'settings', 'settings.updated', {
           enabled: committed.next.enabled,
@@ -5586,7 +5665,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === 'CLEAR_LOGS') {
         await withStateMutation(() => ({
           patch: { logs: [] },
-        }));
+        }), []);
         sendResponse({ ok: true });
         return;
       }
@@ -5611,7 +5690,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             patch: { settings: nextSettings },
             value: { ok: true, settings: nextSettings },
           };
-        });
+        }, ['settings']);
         sendResponse(outcome);
         return;
       }
@@ -5633,12 +5712,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             return true;
           });
           return { patch: { offenderHistory: filtered } };
-        });
+        }, message.all ? [] : ['offenderHistory']);
         sendResponse({ ok: true });
         return;
       }
 
-      const fallbackState = await getState();
+      const fallbackState = await getState(['settings']);
       sendResponse({ ok: false, error: tr(fallbackState.settings, 'errUnknownMsg') });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -5893,6 +5972,7 @@ button {
 `;
 
   const popupJs = `let currentLang = globalThis.CG_I18N.resolveLocale('auto');
+let lastAppliedLang = null;
 
 function T(key, vars) {
   return globalThis.CG_I18N.t(currentLang, key, vars);
@@ -5976,7 +6056,8 @@ async function logPopupDebugDirectly(level, event, detail = null, durationMs = n
       ...(detail !== null && detail !== undefined ? { detail } : {}),
     };
     list.unshift(entry);
-    await chrome.storage.local.set({ debugLogs: list.slice(0, POPUP_MAX_DEBUG_LOGS) });
+    const nextLogs = list.slice(0, POPUP_MAX_DEBUG_LOGS);
+    await chrome.storage.local.set({ debugLogs: nextLogs, debugLogCount: nextLogs.length });
   } catch {
     // never break popup rendering on debug log failure
   }
@@ -6034,7 +6115,10 @@ function renderStatePayload(payload, opts = {}) {
   const lastError = payload.lastError || null;
 
   currentLang = globalThis.CG_I18N.resolveLocale(settings.language || 'auto');
-  globalThis.CG_I18N.applyDomI18n(currentLang);
+  if (lastAppliedLang !== currentLang) {
+    globalThis.CG_I18N.applyDomI18n(currentLang);
+    lastAppliedLang = currentLang;
+  }
   document.title = T('appName');
 
   const hasKey = Boolean(getActiveKey(settings));
@@ -6233,6 +6317,7 @@ document.querySelectorAll('.quick-nav button').forEach((btn) => {
 });
 
 globalThis.CG_I18N.applyDomI18n(currentLang);
+lastAppliedLang = currentLang;
 if (typeof requestAnimationFrame === 'function') {
   requestAnimationFrame(() => render());
 } else {
@@ -7657,8 +7742,16 @@ const PRESETS = {
 };
 
 let currentLang = globalThis.CG_I18N.resolveLocale('auto');
+let lastAppliedLang = null;
 let activePageId = 'queue';
 let appState = null;
+const tabDirty = {
+  queue: true,
+  trolls: true,
+  logs: true,
+  settings: true,
+};
+let trollsDataStale = true;
 let queueFilter = 'all';
 let queuePlatformFilter = 'all';
 let queuePage = 1;
@@ -7811,15 +7904,50 @@ function fmtTime(iso) {
   return d.toLocaleTimeString(loc, { hour12: false });
 }
 
+function markAllTabsDirty() {
+  tabDirty.queue = true;
+  tabDirty.trolls = true;
+  tabDirty.logs = true;
+  tabDirty.settings = true;
+}
+
+function renderTabIfDirty(pageId) {
+  if (!appState) return;
+  if (!tabDirty[pageId]) return;
+  if (pageId === 'queue') {
+    renderQueue();
+    tabDirty.queue = false;
+  } else if (pageId === 'trolls') {
+    if (trollsDataStale) {
+      return refreshState();
+    }
+    renderTrolls();
+    tabDirty.trolls = false;
+  } else if (pageId === 'logs') {
+    renderLogs();
+    tabDirty.logs = false;
+  } else if (pageId === 'settings') {
+    hydrateSettingsForm();
+    tabDirty.settings = false;
+  }
+}
+
 function applyLanguage(pref) {
-  currentLang = globalThis.CG_I18N.resolveLocale(pref || 'auto');
-  globalThis.CG_I18N.applyDomI18n(currentLang);
+  const nextLang = globalThis.CG_I18N.resolveLocale(pref || 'auto');
+  const langChanged = lastAppliedLang !== nextLang;
+  currentLang = nextLang;
+  if (langChanged) {
+    globalThis.CG_I18N.applyDomI18n(currentLang);
+    lastAppliedLang = currentLang;
+    markAllTabsDirty();
+  }
   document.title = T('appTitle');
   document.getElementById('pageTitle').textContent = T(PAGE_TITLE_KEYS[activePageId] || 'navQueue');
   const debugHint = document.getElementById('debugLogCountHint');
   if (debugHint) {
     debugHint.textContent = T('debugLogCountHint', { count: Number(appState?.debugLogCount) || 0 });
   }
+  return langChanged;
 }
 
 function switchPage(pageId) {
@@ -7835,6 +7963,7 @@ function switchPage(pageId) {
   if (location.hash !== '#' + target) {
     history.replaceState(null, '', '#' + target);
   }
+  return renderTabIfDirty(target);
 }
 
 function getFilteredQueue() {
@@ -8432,9 +8561,10 @@ function escapeHtml(str) {
 }
 
 async function refreshState(autoSelectFlagged = false) {
+  const wantsTrolls = activePageId === 'trolls';
   let res;
   try {
-    res = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
+    res = await chrome.runtime.sendMessage({ type: 'GET_STATE', includeTrolls: wantsTrolls });
   } catch (err) {
     const errText = String(err?.message || err || T('alertOpFail'));
     showAlert(errText);
@@ -8449,17 +8579,16 @@ async function refreshState(autoSelectFlagged = false) {
     return;
   }
   appState = res;
+  trollsDataStale = !wantsTrolls || !Array.isArray(res.potentialTrolls);
   applyLanguage(appState.settings?.language || 'auto');
   if (autoSelectFlagged) {
     for (const item of appState.queue || []) {
       if (item.status === 'dry_run_flagged') selectedKeys.add(itemKey(item));
     }
   }
+  markAllTabsDirty();
   renderSidebarAndKpis();
-  renderQueue();
-  renderTrolls();
-  renderLogs();
-  hydrateSettingsForm();
+  renderTabIfDirty(activePageId);
   if (!onboardingOpenedOnce && (location.hash === '#onboarding' || appState.onboardingCompleted === false)) {
     onboardingOpenedOnce = true;
     openOnboarding(1);
@@ -9300,6 +9429,10 @@ document.getElementById('obLangToggleBtn').addEventListener('click', async () =>
   const idx = OB_LANG_ORDER.indexOf(currentLang);
   const nextLang = OB_LANG_ORDER[(idx + 1) % OB_LANG_ORDER.length];
   applyLanguage(nextLang);
+  if (appState) {
+    renderSidebarAndKpis();
+    renderTabIfDirty(activePageId);
+  }
   renderOnboardingStep();
   await chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', settings: { language: nextLang } });
 });
