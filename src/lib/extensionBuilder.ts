@@ -168,6 +168,9 @@ const MAX_DEBUG_LOGS = 500;
 const FETCH_TIMEOUT_MS = 15000;
 const AI_FETCH_TIMEOUT_MS = 25000;
 const POLL_LOCK_TTL_MS = 120000;
+const AI_SCAN_CONCURRENCY = 4;
+const THREADS_DISCOVERY_CONCURRENCY = 3;
+const THREADS_CHUNK_FETCH_TIMEOUT_MS = 8000;
 const GEMINI_DECISION_PRIMARY_MODEL = 'gemini-decision-2';
 const GEMINI_DECISION_FALLBACK_MODEL = 'gemini-decision-1';
 const GEMINI_DECISION_2_COOLDOWN_MS = 15 * 60 * 1000;
@@ -178,6 +181,7 @@ let activePollStartedAt = 0;
 let debugModeCached = null;
 let debugLogWriteChain = Promise.resolve();
 let geminiDecision2CooldownUntil = 0;
+let threadsHideMutationDiscoveryPromise = null;
 
 const DEBUG_SENSITIVE_KEY_RE = /api[-_]?key|authorization|cookie|token|secret|password|xsrf|ct0|^sub$|^sup$/i;
 const DEBUG_GOOG_KEY_RE = new RegExp('AI' + 'za[A-Za-z0-9_-]{10,}', 'g');
@@ -487,9 +491,50 @@ function appendDebugLog(level, source, event, detail = null, durationMs = null) 
   return debugLogWriteChain;
 }
 
+async function mapWithConcurrency(items, concurrency, worker) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+  const limit = Math.max(1, Math.min(Number(concurrency) || 1, list.length));
+  const results = new Array(list.length);
+  let nextIndex = 0;
+
+  async function runWorker() {
+    while (true) {
+      const currentIndex = nextIndex;
+      if (currentIndex >= list.length) break;
+      nextIndex += 1;
+      try {
+        const value = await worker(list[currentIndex], currentIndex);
+        results[currentIndex] = { status: 'fulfilled', value };
+      } catch (reason) {
+        results[currentIndex] = { status: 'rejected', reason };
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
 async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const externalSignal = options?.signal || null;
+  let timedOut = false;
+  let onExternalAbort = null;
+  if (controller && externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      onExternalAbort = () => controller.abort();
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = controller
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs)
+    : null;
   const startedAt = Date.now();
   try {
     const res = await fetch(url, {
@@ -499,9 +544,12 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS)
     return res;
   } catch (err) {
     const elapsed = Date.now() - startedAt;
-    if (err?.name === 'AbortError') {
-      appendDebugLog('warn', 'network', 'fetch.timeout', { url: String(url).split('?')[0], timeoutMs }, elapsed);
-      throw new Error(\`请求超时（\${Math.round(timeoutMs / 1000)}s）\`);
+    if (err?.name === 'AbortError' || controller?.signal?.aborted) {
+      if (timedOut) {
+        appendDebugLog('warn', 'network', 'fetch.timeout', { url: String(url).split('?')[0], timeoutMs }, elapsed);
+        throw new Error(\`请求超时（\${Math.round(timeoutMs / 1000)}s）\`);
+      }
+      throw err;
     }
     appendDebugLog('error', 'network', 'fetch.error', {
       url: String(url).split('?')[0],
@@ -510,6 +558,9 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS)
     throw err;
   } finally {
     if (timer) clearTimeout(timer);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -3443,7 +3494,7 @@ async function fetchThreadsReceivedReplies(windowHours) {
   throw new Error(\`拉取 Threads 收到的回复失败（\${summary || '请确认已登录 threads.com 后重试'}）\`);
 }
 
-async function discoverThreadsHideMutation(origin, htmlSource) {
+async function discoverThreadsHideMutation(origin, htmlSource, options = {}) {
   // 先检查 6 小时本地缓存
   try {
     const stored = await chrome.storage.local.get(['threadsHideMutationCache']);
@@ -3455,109 +3506,148 @@ async function discoverThreadsHideMutation(origin, htmlSource) {
     // ignore cache read failure
   }
 
-  let html = htmlSource || threadsRuntimeCache.lastHtml || '';
-  if (!html) {
-    try {
-      const pageRes = await fetchThreadsActivityPage(origin, '/activity/replies');
-      if (pageRes.ok && pageRes.html) {
-        html = pageRes.html;
-        const parsed = parseThreadsHtmlPage(html);
-        if (parsed.fbDtsg) threadsRuntimeCache.fbDtsg = parsed.fbDtsg;
-        if (parsed.lsd) threadsRuntimeCache.lsd = parsed.lsd;
-        threadsRuntimeCache.lastHtml = html;
-        threadsRuntimeCache.fetchedAt = Date.now();
-      }
-    } catch {
-      // ignore
-    }
+  if (threadsHideMutationDiscoveryPromise) {
+    return threadsHideMutationDiscoveryPromise;
   }
 
-  if (!html) return null;
-  const unesc = html.replace(/\\\\\\//g, '/');
+  const chunkTimeoutMs =
+    Number(options?.chunkTimeoutMs) > 0
+      ? Number(options.chunkTimeoutMs)
+      : THREADS_CHUNK_FETCH_TIMEOUT_MS;
 
-  // 直接从 HTML 内联脚本或 rsrcMap 定位 OverflowMenu / Hide 相关 JS 分片
-  const inlineOpMatch = unesc.match(
-    /__d\\("((?:Barcelona|useBarcelona|TextPostApp)[A-Za-z0-9_]*Hide(?:Reply|Post|Comment|ForEveryone)[A-Za-z0-9_]*Mutation[A-Za-z0-9_]*_threadsRelayOperation)"[^"]*exports="(\\d{10,22})"/i,
-  );
-  if (inlineOpMatch) {
-    const found = {
-      opName: inlineOpMatch[1].replace(/_threadsRelayOperation$/, ''),
-      docId: inlineOpMatch[2],
-      argNames: ['mediaID', 'media_id'],
-      discoveredAt: Date.now(),
-    };
-    await chrome.storage.local.set({ threadsHideMutationCache: found }).catch(() => {});
-    return found;
-  }
-
-  // 收集与 OverflowMenu / Hide / PostMenu 相关的 rsrcMap key
-  const candidateKeys = new Set();
-  const modPatterns = [
-    /"BarcelonaPostOverflowMenuLoggedInContent[^"]*":\\{"r":\\[([^\\]]+)\\]/g,
-    /"BarcelonaPostOverflowMenuPopover[^"]*":\\{"r":\\[([^\\]]+)\\]/g,
-    /"[^"]*Hide(?:Reply|Post|Comment)[^"]*":\\{"r":\\[([^\\]]+)\\]/gi,
-  ];
-  for (const re of modPatterns) {
-    let mm;
-    while ((mm = re.exec(unesc)) !== null) {
-      for (const km of mm[1].matchAll(/"([^"]+)"/g)) {
-        candidateKeys.add(km[1]);
+  const discoveryRun = (async () => {
+    let html = htmlSource || threadsRuntimeCache.lastHtml || '';
+    if (!html) {
+      try {
+        const pageRes = await fetchThreadsActivityPage(origin, '/activity/replies');
+        if (pageRes.ok && pageRes.html) {
+          html = pageRes.html;
+          const parsed = parseThreadsHtmlPage(html);
+          if (parsed.fbDtsg) threadsRuntimeCache.fbDtsg = parsed.fbDtsg;
+          if (parsed.lsd) threadsRuntimeCache.lsd = parsed.lsd;
+          threadsRuntimeCache.lastHtml = html;
+          threadsRuntimeCache.fetchedAt = Date.now();
+        }
+      } catch {
+        // ignore
       }
     }
-  }
 
-  const chunkUrls = [];
-  for (const k of candidateKeys) {
-    const esc = k.replace(/[.*+?^$\{}()|[\\]\\\\]/g, '\\\\$&');
-    const urlM = unesc.match(new RegExp('"' + esc + '":\\{"type":"js","src":"([^"]+)"'));
-    if (urlM && urlM[1] && urlM[1].startsWith('https://')) {
-      chunkUrls.push(urlM[1]);
+    if (!html) return null;
+    const unesc = html.replace(/\\\\\\//g, '/');
+
+    // 直接从 HTML 内联脚本或 rsrcMap 定位 OverflowMenu / Hide 相关 JS 分片
+    const inlineOpMatch = unesc.match(
+      /__d\\("((?:Barcelona|useBarcelona|TextPostApp)[A-Za-z0-9_]*Hide(?:Reply|Post|Comment|ForEveryone)[A-Za-z0-9_]*Mutation[A-Za-z0-9_]*_threadsRelayOperation)"[^"]*exports="(\\d{10,22})"/i,
+    );
+    if (inlineOpMatch) {
+      const found = {
+        opName: inlineOpMatch[1].replace(/_threadsRelayOperation$/, ''),
+        docId: inlineOpMatch[2],
+        argNames: ['mediaID', 'media_id'],
+        discoveredAt: Date.now(),
+      };
+      await chrome.storage.local.set({ threadsHideMutationCache: found }).catch(() => {});
+      return found;
     }
-  }
 
-  const uniqueUrls = Array.from(new Set(chunkUrls)).slice(0, 10);
-  const discoveredOps = [];
-  for (const chunkUrl of uniqueUrls) {
-    try {
-      const r = await fetch(chunkUrl, { method: 'GET' });
-      if (!r.ok) continue;
-      const js = await r.text();
-      const opRe = /__d\\("([^"]*Mutation[^"]*RelayOperation)",\\[\\],\\(function\\([^)]*\\)\\{[^}]*exports="(\\d{10,22})"/g;
-      let om;
-      while ((om = opRe.exec(js)) !== null) {
-        const rawName = om[1];
-        const docId = om[2];
-        discoveredOps.push(rawName);
-        if (/hide/i.test(rawName) && !/unhide|likecount|like_count/i.test(rawName)) {
-          const opName = rawName.replace(/_(?:threads|facebook)RelayOperation$/, '');
-          const argNames = [];
-          const defIdx = js.indexOf(\`__d("\${opName}.\`);
-          if (defIdx >= 0) {
-            const snippet = js.slice(defIdx, defIdx + 1200);
-            for (const am of snippet.matchAll(/kind:"LocalArgument",name:"([^"]+)"/g)) {
-              argNames.push(am[1]);
-            }
-          }
-          const found = {
-            opName,
-            docId,
-            argNames: argNames.length > 0 ? argNames : ['mediaID'],
-            discoveredAt: Date.now(),
-          };
-          await chrome.storage.local.set({ threadsHideMutationCache: found }).catch(() => {});
-          return found;
+    // 收集与 OverflowMenu / Hide / PostMenu 相关的 rsrcMap key
+    const candidateKeys = new Set();
+    const modPatterns = [
+      /"BarcelonaPostOverflowMenuLoggedInContent[^"]*":\\{"r":\\[([^\\]]+)\\]/g,
+      /"BarcelonaPostOverflowMenuPopover[^"]*":\\{"r":\\[([^\\]]+)\\]/g,
+      /"[^"]*Hide(?:Reply|Post|Comment)[^"]*":\\{"r":\\[([^\\]]+)\\]/gi,
+    ];
+    for (const re of modPatterns) {
+      let mm;
+      while ((mm = re.exec(unesc)) !== null) {
+        for (const km of mm[1].matchAll(/"([^"]+)"/g)) {
+          candidateKeys.add(km[1]);
         }
       }
-    } catch {
-      // skip unreachable chunk
+    }
+
+    const chunkUrls = [];
+    for (const k of candidateKeys) {
+      const esc = k.replace(/[.*+?^$\{}()|[\\]\\\\]/g, '\\\\$&');
+      const urlM = unesc.match(new RegExp('"' + esc + '":\\{"type":"js","src":"([^"]+)"'));
+      if (urlM && urlM[1] && urlM[1].startsWith('https://')) {
+        chunkUrls.push(urlM[1]);
+      }
+    }
+
+    const uniqueUrls = Array.from(new Set(chunkUrls)).slice(0, 10);
+    const discoveredOps = [];
+    const discoveryAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let foundMutation = null;
+
+    await mapWithConcurrency(uniqueUrls, THREADS_DISCOVERY_CONCURRENCY, async (chunkUrl) => {
+      if (foundMutation || discoveryAbortController?.signal?.aborted) return;
+      try {
+        const r = await fetchWithTimeout(
+          chunkUrl,
+          {
+            method: 'GET',
+            ...(discoveryAbortController ? { signal: discoveryAbortController.signal } : {}),
+          },
+          chunkTimeoutMs,
+        );
+        if (!r.ok || foundMutation || discoveryAbortController?.signal?.aborted) return;
+        const js = await r.text();
+        if (foundMutation || discoveryAbortController?.signal?.aborted) return;
+        const opRe = /__d\\("([^"]*Mutation[^"]*RelayOperation)",\\[\\],\\(function\\([^)]*\\)\\{[^}]*exports="(\\d{10,22})"/g;
+        let om;
+        while ((om = opRe.exec(js)) !== null) {
+          const rawName = om[1];
+          const docId = om[2];
+          discoveredOps.push(rawName);
+          if (/hide/i.test(rawName) && !/unhide|likecount|like_count/i.test(rawName)) {
+            const opName = rawName.replace(/_(?:threads|facebook)RelayOperation$/, '');
+            const argNames = [];
+            const defIdx = js.indexOf(\`__d("\${opName}.\`);
+            if (defIdx >= 0) {
+              const snippet = js.slice(defIdx, defIdx + 1200);
+              for (const am of snippet.matchAll(/kind:"LocalArgument",name:"([^"]+)"/g)) {
+                argNames.push(am[1]);
+              }
+            }
+            if (!foundMutation) {
+              foundMutation = {
+                opName,
+                docId,
+                argNames: argNames.length > 0 ? argNames : ['mediaID'],
+                discoveredAt: Date.now(),
+              };
+              discoveryAbortController?.abort();
+            }
+            return;
+          }
+        }
+      } catch {
+        // skip unreachable, timed-out, or aborted chunk
+      }
+    });
+
+    if (foundMutation) {
+      await chrome.storage.local.set({ threadsHideMutationCache: foundMutation }).catch(() => {});
+      return foundMutation;
+    }
+
+    appendDebugLog('warn', 'threads', 'threads.hide_discovery_miss', {
+      checkedChunks: uniqueUrls.length,
+      discoveredOps: discoveredOps.slice(0, 20),
+    });
+    return null;
+  })();
+
+  threadsHideMutationDiscoveryPromise = discoveryRun;
+  try {
+    return await discoveryRun;
+  } finally {
+    if (threadsHideMutationDiscoveryPromise === discoveryRun) {
+      threadsHideMutationDiscoveryPromise = null;
     }
   }
-
-  appendDebugLog('warn', 'threads', 'threads.hide_discovery_miss', {
-    checkedChunks: uniqueUrls.length,
-    discoveredOps: discoveredOps.slice(0, 20),
-  });
-  return null;
 }
 
 async function hideThreadsReplyForEveryone(item) {
@@ -4210,7 +4300,8 @@ function computePotentialTrolls(history, settings, selfAccounts) {
 }
 
 function pushLog(logs, item, action, decision) {
-  logs.unshift({
+  const next = Array.isArray(logs) ? logs : [];
+  next.unshift({
     id: item.id,
     platform: item.platform || 'weibo',
     time: new Date().toISOString(),
@@ -4221,18 +4312,18 @@ function pushLog(logs, item, action, decision) {
     hostilityScore: decision?.hostilityScore ?? null,
     action,
   });
-  return logs.slice(0, 300);
+  return next.slice(0, 300);
 }
 
 async function evaluateAndApplySingle(item, state) {
-  const { settings, stats, logs, jikeAccessToken, jikeRefreshToken, selfAccounts } = state;
+  const { settings, stats, jikeAccessToken, jikeRefreshToken, selfAccounts } = state;
 
   // 博主本人账号或白名单用户直接跳过检测，不调用 Gemini Decision
   if (isSelfAccount(item, settings, selfAccounts) || isWhitelisted(item, settings.whitelistUsers)) {
     item.status = 'whitelisted';
     item.errorMessage = undefined;
     stats.kept = (stats.kept || 0) + 1;
-    state.logs = pushLog(logs, item, 'whitelisted', null);
+    state.logs = pushLog(state.logs, item, 'whitelisted', null);
     return { item, decision: null, finalStatus: 'whitelisted' };
   }
 
@@ -4279,7 +4370,7 @@ async function evaluateAndApplySingle(item, state) {
   item.decision = decision;
   item.status = finalStatus;
   item.errorMessage = undefined;
-  state.logs = pushLog(logs, item, finalStatus, decision);
+  state.logs = pushLog(state.logs, item, finalStatus, decision);
   if (isMaliciousOffenseStatus(finalStatus)) {
     state.offenderHistory = recordOffenderHit(state.offenderHistory, item, finalStatus, decision);
   }
@@ -4481,7 +4572,6 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
         }
       } else if (allPendingCandidates.length > 0) {
         const AUTO_SCAN_BATCH_LIMIT = 20;
-        const AUTO_SCAN_CONCURRENCY = 3;
         const scanBatch = allPendingCandidates.slice(0, AUTO_SCAN_BATCH_LIMIT);
         const scanStartedAt = Date.now();
         appendDebugLog('info', 'poll', 'poll.scan_start', {
@@ -4491,27 +4581,29 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
           batchSize: scanBatch.length,
         });
 
-        for (let i = 0; i < scanBatch.length; i += AUTO_SCAN_CONCURRENCY) {
-          const chunk = scanBatch.slice(i, i + AUTO_SCAN_CONCURRENCY);
-          await Promise.all(
-            chunk.map(async (item) => {
-              seenSet.add(queueKey(item.platform, item.id));
-              try {
-                await evaluateAndApplySingle(item, state);
-                scannedCount += 1;
-              } catch (err) {
-                item.status = 'error';
-                item.errorMessage = err instanceof Error ? err.message : String(err);
-                scanErrorCount += 1;
-                appendDebugLog('error', 'poll', 'poll.item_err', {
-                  platform: item.platform,
-                  error: item.errorMessage,
-                });
-              }
-            }),
-          );
-          await persistPollState();
-        }
+        let completedCount = 0;
+        let persistChain = Promise.resolve();
+        await mapWithConcurrency(scanBatch, AI_SCAN_CONCURRENCY, async (item) => {
+          seenSet.add(queueKey(item.platform, item.id));
+          try {
+            await evaluateAndApplySingle(item, state);
+            scannedCount += 1;
+          } catch (err) {
+            item.status = 'error';
+            item.errorMessage = err instanceof Error ? err.message : String(err);
+            scanErrorCount += 1;
+            appendDebugLog('error', 'poll', 'poll.item_err', {
+              platform: item.platform,
+              error: item.errorMessage,
+            });
+          }
+          completedCount += 1;
+          if (completedCount % AI_SCAN_CONCURRENCY === 0) {
+            persistChain = persistChain.then(() => persistPollState()).catch(() => {});
+          }
+        });
+        await persistChain;
+        await persistPollState();
 
         const remainingPendingCount = Array.from(queueMap.values()).filter(
           (item) => item.status === 'pending' && Boolean(settings.platforms?.[item.platform]?.enabled),
@@ -4826,29 +4918,33 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         let processed = 0;
         let failed = 0;
         const batch = pending.slice(0, 30);
-        for (let i = 0; i < batch.length; i += 3) {
-          const chunk = batch.slice(i, i + 3);
-          await Promise.all(
-            chunk.map(async (item) => {
-              try {
-                await evaluateAndApplySingle(item, state);
-                seenSet.add(queueKey(item.platform, item.id));
-                processed += 1;
-              } catch (err) {
-                item.status = 'error';
-                item.errorMessage = err instanceof Error ? err.message : String(err);
-                failed += 1;
-              }
-            }),
-          );
-          await chrome.storage.local.set({
+        const persistScanState = () =>
+          chrome.storage.local.set({
             queue: state.queue,
             logs: state.logs,
             offenderHistory: state.offenderHistory,
             stats: state.stats,
             seenIds: Array.from(seenSet).slice(-1000),
           });
-        }
+        let completed = 0;
+        let persistChain = Promise.resolve();
+        await mapWithConcurrency(batch, AI_SCAN_CONCURRENCY, async (item) => {
+          try {
+            await evaluateAndApplySingle(item, state);
+            seenSet.add(queueKey(item.platform, item.id));
+            processed += 1;
+          } catch (err) {
+            item.status = 'error';
+            item.errorMessage = err instanceof Error ? err.message : String(err);
+            failed += 1;
+          }
+          completed += 1;
+          if (completed % AI_SCAN_CONCURRENCY === 0) {
+            persistChain = persistChain.then(() => persistScanState()).catch(() => {});
+          }
+        });
+        await persistChain;
+        await persistScanState();
         appendDebugLog('info', 'scan', 'scan.batch_done', { processed, failed }, Date.now() - msgStartedAt);
         sendResponse({ ok: true, processed });
         return;
@@ -4872,6 +4968,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
         for (let start = 0; start < rawItems.length; start += BATCH_CLEAN_CHUNK_SIZE) {
           const chunk = rawItems.slice(start, start + BATCH_CLEAN_CHUNK_SIZE);
+          const platformLanes = new Map();
+          const seenChunkKeys = new Set();
+
           for (const reqItem of chunk) {
             const item = state.queue.find(
               (q) => q.id === String(reqItem.id) && (!reqItem.platform || q.platform === reqItem.platform),
@@ -4884,40 +4983,53 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             ) {
               continue;
             }
-            try {
-              const finalStatus = await enforceCommentAction(
-                item,
-                state.jikeAccessToken,
-                state.jikeRefreshToken,
-              );
-              item.status = finalStatus;
-              item.errorMessage = undefined;
-              if (finalStatus === 'hidden') {
-                hiddenCount += 1;
-                state.stats.hidden = (state.stats.hidden || 0) + 1;
-              } else if (finalStatus === 'collapsed') {
-                collapsedCount += 1;
-                state.stats.collapsed = (state.stats.collapsed || 0) + 1;
-              } else {
-                deletedCount += 1;
-                state.stats.deleted = (state.stats.deleted || 0) + 1;
-              }
-              state.logs = pushLog(state.logs, item, finalStatus, item.decision);
-              state.offenderHistory = recordOffenderHit(
-                state.offenderHistory,
-                item,
-                finalStatus,
-                item.decision,
-              );
-            } catch (err) {
-              const errMsg = err instanceof Error ? err.message : String(err);
-              appendDebugLog('error', 'action', 'action.enforce_err', {
-                platform: item.platform,
-                error: errMsg,
-              });
-              errors.push(\`[\${getPlatformLabel(state.settings, item.platform)}] @\${item.authorName}: \${errMsg}\`);
-            }
+            const itemKey = queueKey(item.platform, item.id);
+            if (seenChunkKeys.has(itemKey)) continue;
+            seenChunkKeys.add(itemKey);
+            const plat = item.platform || 'weibo';
+            if (!platformLanes.has(plat)) platformLanes.set(plat, []);
+            platformLanes.get(plat).push(item);
           }
+
+          await Promise.all(
+            Array.from(platformLanes.values()).map(async (laneItems) => {
+              for (const item of laneItems) {
+                try {
+                  const finalStatus = await enforceCommentAction(
+                    item,
+                    state.jikeAccessToken,
+                    state.jikeRefreshToken,
+                  );
+                  item.status = finalStatus;
+                  item.errorMessage = undefined;
+                  if (finalStatus === 'hidden') {
+                    hiddenCount += 1;
+                    state.stats.hidden = (state.stats.hidden || 0) + 1;
+                  } else if (finalStatus === 'collapsed') {
+                    collapsedCount += 1;
+                    state.stats.collapsed = (state.stats.collapsed || 0) + 1;
+                  } else {
+                    deletedCount += 1;
+                    state.stats.deleted = (state.stats.deleted || 0) + 1;
+                  }
+                  state.logs = pushLog(state.logs, item, finalStatus, item.decision);
+                  state.offenderHistory = recordOffenderHit(
+                    state.offenderHistory,
+                    item,
+                    finalStatus,
+                    item.decision,
+                  );
+                } catch (err) {
+                  const errMsg = err instanceof Error ? err.message : String(err);
+                  appendDebugLog('error', 'action', 'action.enforce_err', {
+                    platform: item.platform,
+                    error: errMsg,
+                  });
+                  errors.push(\`[\${getPlatformLabel(state.settings, item.platform)}] @\${item.authorName}: \${errMsg}\`);
+                }
+              }
+            }),
+          );
 
           await chrome.storage.local.set({
             queue: state.queue,
@@ -8193,7 +8305,6 @@ async function runChunkedBatchEnforce(items) {
       for (const it of chunk) {
         selectedKeys.delete(itemKey(it));
       }
-      await refreshState();
       if (i < chunks.length - 1) {
         showAlert(
           T('batchWaitingNext', { current: i + 1, total: chunks.length, sec: delaySec }),
