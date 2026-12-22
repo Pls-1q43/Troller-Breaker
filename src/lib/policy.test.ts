@@ -612,6 +612,18 @@ test('normalizeDecisionProviderSettings and normalizeExtensionLanguage sanitize 
 
   assert.equal(normalizeExtensionLanguage('en'), 'en');
   assert.equal(normalizeExtensionLanguage('zh'), 'zh');
+  assert.equal(normalizeExtensionLanguage('zh-TW'), 'zh-TW');
+  assert.equal(normalizeExtensionLanguage('zh_TW'), 'zh-TW');
+  assert.equal(normalizeExtensionLanguage('zh-HK'), 'zh-TW');
+  assert.equal(normalizeExtensionLanguage('zh-MO'), 'zh-TW');
+  assert.equal(normalizeExtensionLanguage('zh-Hant'), 'zh-TW');
+  assert.equal(normalizeExtensionLanguage('zh-CN'), 'zh');
+  assert.equal(normalizeExtensionLanguage('vi'), 'vi');
+  assert.equal(normalizeExtensionLanguage('vi-VN'), 'vi');
+  assert.equal(normalizeExtensionLanguage('ja'), 'ja');
+  assert.equal(normalizeExtensionLanguage('ja-JP'), 'ja');
+  assert.equal(normalizeExtensionLanguage('ko'), 'ko');
+  assert.equal(normalizeExtensionLanguage('ko-KR'), 'ko');
   assert.equal(normalizeExtensionLanguage('unknown'), 'auto');
 });
 

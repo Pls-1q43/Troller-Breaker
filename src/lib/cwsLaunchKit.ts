@@ -45,7 +45,7 @@ export interface CwsLaunchKit {
 
 export type CwsAssetLocale = 'en' | 'zh';
 
-export const CWS_KIT_VERSION = '1.1.1';
+export const CWS_KIT_VERSION = '1.1.2';
 export const CWS_SUBMISSION_KIT_ZIP_FILENAME = `troller-breaker-v${CWS_KIT_VERSION}-cws-submission-kit.zip`;
 export const CWS_EXTENSION_ARCHIVE_NAME = `troller-breaker-chrome-ext-v${CWS_KIT_VERSION}.zip`;
 
@@ -86,7 +86,7 @@ export const CWS_LAUNCH_KIT: CwsLaunchKit = {
 - 自动识别并跳过博主本人账号，支持跨平台白名单
 - 自动汇总多次发布恶意评论的高频账号至「潜在喷子列表」
 - 批量清理包含友善评论时自动弹窗二次确认，大批量清理自动分批间隔执行
-- 支持中英文双语界面，默认跟随浏览器语言
+- 支持简体中文、繁體中文、English、Tiếng Việt、日本語、한국어 六语界面，默认跟随浏览器语言
 
 作者：@评论尸
 个人博客：https://1q43.blog
@@ -120,14 +120,14 @@ Key Features:
 - Automatically detects and whitelists your own logged-in accounts, plus manual cross-platform whitelisting
 - Tracks Repeat Offenders (>3 hostile comments) automatically
 - Double-confirmation warning before bulk-cleaning friendly comments, with safe chunked execution (10 items per batch)
-- Bilingual Chinese & English UI
+- Full 6-language UI (Simplified/Traditional Chinese, English, Vietnamese, Japanese, Korean)
 
 Created by @评论尸
 Blog: https://1q43.blog
 X: https://x.com/JeffreyCalm`,
     },
     category: 'Social & Communication (社交与通讯)',
-    languages: 'Chinese (Simplified), English',
+    languages: 'Chinese (Simplified), Chinese (Traditional), English, Vietnamese, Japanese, Korean',
     homepageUrl: 'https://tb.1q43.blog',
     supportUrl: 'https://x.com/JeffreyCalm',
   },
@@ -135,7 +135,7 @@ X: https://x.com/JeffreyCalm`,
     'Troller Breaker monitors incoming comments and replies received by the user on Weibo, X, Jike, and Threads, scores them for hostility using the user’s own AI Decision API key, and flags or moderates unfriendly replies (Weibo delete, X hide reply, Jike collapse & mute, Threads hide for everyone) according to user-configured thresholds.',
   remoteCodeDeclaration:
     'No, I am not using remote code. All JavaScript, HTML, and CSS are bundled statically inside the extension package. External network requests are strictly JSON data API calls to Weibo/X/Jike/Threads and the user-configured AI Decision API endpoint.',
-  reviewerNotes: `How to test Troller Breaker v1.1.1 without a paid account or live social media moderation side effects:
+  reviewerNotes: `How to test Troller Breaker v1.1.2 without a paid account or live social media moderation side effects:
 1. Install the extension. The onboarding wizard opens automatically (options.html#onboarding).
 2. In Step 2, select "Flag Only" mode for platforms so no real comments are deleted or hidden during review.
 3. In Step 3 (or Settings), enter any free Google AI Studio Gemini API key (or OpenAI / Jev key), or click "Skip for now" to inspect the UI without an API key.
@@ -194,7 +194,7 @@ X: https://x.com/JeffreyCalm`,
   privacyPolicyMarkdown: `# 喷子杀手（Troller Breaker）隐私政策 / Privacy Policy
 
 **生效日期 / Effective Date:** 2026-12-16  
-**版本 / Version:** v1.1.1  
+**版本 / Version:** v1.1.2  
 **开发者 / Developer:** @评论尸  
 **个人博客 / Website:** https://1q43.blog  
 **联系 X / Contact:** https://x.com/JeffreyCalm
@@ -312,25 +312,25 @@ jobs:
       step: '01',
       title: '本地下载全套 CWS 提交材料包',
       detail:
-        '点击右侧「一键打包下载全部 CWS 首次提交材料 (.zip)」，内含 v1.1.1 插件包、中英文文案、隐私政策、权限说明、图标，以及英文版 + 中文版宣传图与 1280×800 截图。',
+        '点击右侧「一键打包下载全部 CWS 首次提交材料 (.zip)」，内含 v1.1.2 插件包、中英文文案、隐私政策、权限说明、图标，以及英文版 + 中文版宣传图与 1280×800 截图。',
     },
     {
       step: '02',
       title: '开启 GitHub Pages 发布官网与隐私页',
       detail:
-        '仓库已内置 docs/index.html（中英文官网）与 docs/privacy.html（隐私政策页）：推送代码后在 GitHub 仓库 Settings → Pages 选择 Branch: main、Folder: /docs，即可免费获得官网与 HTTPS 隐私页地址（.../privacy.html）。',
+        '仓库已内置 docs/index.html（多语言官网）与 docs/privacy.html（隐私政策页）：推送代码后在 GitHub 仓库 Settings → Pages 选择 Branch: main、Folder: /docs，即可免费获得官网与 HTTPS 隐私页地址（.../privacy.html）。',
     },
     {
       step: '03',
       title: 'Chrome Web Store 提交审核（Public 公开）',
       detail:
-        '进入 Chrome Web Store Developer Dashboard 上传压缩包里的 troller-breaker-chrome-ext-v1.1.1.zip，填入文案、权限说明、审核测试指引并上传 assets/en/（英文）或 assets/zh/（中文）图片，选择 Public 提交审核。',
+        '进入 Chrome Web Store Developer Dashboard 上传压缩包里的 troller-breaker-chrome-ext-v1.1.2.zip，填入文案、权限说明、审核测试指引并上传 assets/en/（英文）或 assets/zh/（中文）图片，选择 Public 提交审核。',
     },
     {
       step: '04',
       title: '审核通过后启用 GitHub Actions 自动发版',
       detail:
-        '在 GitHub 仓库 Settings → Secrets 中填入 CWS_EXTENSION_ID / CWS_PUBLISHER_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN，以后推送 git tag v1.1.1 即可自动发布商店与 GitHub Release。',
+        '在 GitHub 仓库 Settings → Secrets 中填入 CWS_EXTENSION_ID / CWS_PUBLISHER_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN，以后推送 git tag v1.1.2 即可自动发布商店与 GitHub Release。',
     },
   ],
 };

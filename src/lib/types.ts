@@ -4,7 +4,7 @@ export type PlatformMode = 'auto' | 'spare';
 
 export type DecisionProviderId = 'gemini' | 'openai' | 'jev';
 
-export type ExtensionLanguage = 'auto' | 'zh' | 'en';
+export type ExtensionLanguage = 'auto' | 'zh' | 'zh-TW' | 'en' | 'vi' | 'ja' | 'ko';
 
 export interface DecisionProviderConfig {
   baseUrl: string;

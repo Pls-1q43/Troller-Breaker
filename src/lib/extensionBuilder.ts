@@ -9,7 +9,7 @@ import { buildExtensionI18nJs, buildExtensionLocaleFiles } from './extensionI18n
 import type { ExtensionFileEntry, GuardPolicyConfig } from './types';
 
 /**
- * Generates the complete, publish-ready Manifest V3 Chrome Extension source files (v1.1.1)
+ * Generates the complete, publish-ready Manifest V3 Chrome Extension source files (v1.1.2)
  * supporting 微博 (weibo.com · delete), X (x.com · Hide reply), 即刻 (web.okjike.com · Collapse & Mute),
  * and Threads (threads.com · Hide for everyone)
  * with independent platform toggles & execution modes (清理模式 / 标记模式),
@@ -46,7 +46,7 @@ export function buildExtensionFiles(
       manifest_version: 3,
       default_locale: 'zh_CN',
       name: '__MSG_extName__',
-      version: '1.1.1',
+      version: '1.1.2',
       description: '__MSG_extDescription__',
       homepage_url: 'https://tb.1q43.blog',
       permissions: [
@@ -150,7 +150,7 @@ export function buildExtensionFiles(
 
   const defaultProvidersJson = JSON.stringify(DEFAULT_DECISION_PROVIDERS.providers, null, 2);
 
-  const backgroundJs = `// 喷子杀手 / Troller Breaker MV3 Service Worker (v1.1.1 · Weibo + X + Jike + Threads · Multi-Provider · i18n · BYOK)
+  const backgroundJs = `// 喷子杀手 / Troller Breaker MV3 Service Worker (v1.1.2 · Weibo + X + Jike + Threads · Multi-Provider · i18n · BYOK)
 // 1. Weibo: /ajax/message/cmt?subtype=0&page=1 (fetch), /ajax/statuses/destroyComment (delete)
 // 2. X: /i/api/2/notifications/mentions.json (fetch), GraphQL ModerateTweet (Hide reply)
 // 3. Jike: api.ruguoapp.com/1.0/notifications/list (fetch), /1.0/comments/hide + /1.0/notifications/stop (collapse & mute)
@@ -160,7 +160,7 @@ export function buildExtensionFiles(
 importScripts('i18n.js');
 
 const ALARM_NAME = 'MULTI_PLATFORM_GUARD_POLL';
-const EXTENSION_VERSION = '1.1.1';
+const EXTENSION_VERSION = '1.1.2';
 const POTENTIAL_TROLL_MIN_EXCLUSIVE = 3;
 const BATCH_CLEAN_CHUNK_SIZE = 10;
 const BATCH_CLEAN_DELAY_MS = 3000;
@@ -703,7 +703,7 @@ async function getState() {
   const settings = {
     ...DEFAULT_SETTINGS,
     ...rawSettings,
-    language: ['auto', 'zh', 'en'].includes(rawSettings.language) ? rawSettings.language : DEFAULT_SETTINGS.language,
+    language: ['auto', 'zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'].includes(rawSettings.language) ? rawSettings.language : DEFAULT_SETTINGS.language,
     decisionProvider,
     apiKey: decisionProvider.providers[decisionProvider.activeProvider]?.apiKey || '',
     pollIntervalMinutes,
@@ -4318,7 +4318,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           ...patch,
           debugMode:
             typeof patch.debugMode === 'boolean' ? patch.debugMode : Boolean(state.settings.debugMode),
-          language: ['auto', 'zh', 'en'].includes(patch.language)
+          language: ['auto', 'zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'].includes(patch.language)
             ? patch.language
             : state.settings.language,
           decisionProvider: nextDecisionProvider,
@@ -4798,7 +4798,8 @@ function renderStatePayload(payload, opts = {}) {
   document.title = T('appName');
 
   const hasKey = Boolean(getActiveKey(settings));
-  const localeStr = currentLang === 'en' ? 'en-US' : 'zh-CN';
+  const LOCALE_MAP = { zh: 'zh-CN', 'zh-TW': 'zh-TW', en: 'en-US', vi: 'vi-VN', ja: 'ja-JP', ko: 'ko-KR' };
+  const localeStr = LOCALE_MAP[currentLang] || 'en-US';
   const timeText = lastCheckAt
     ? new Date(lastCheckAt).toLocaleTimeString(localeStr, { hour12: false })
     : T('popupNotChecked');
@@ -5298,7 +5299,11 @@ if (typeof requestAnimationFrame === 'function') {
                     <select id="languageSelect">
                       <option value="auto" data-i18n="langOptAuto">跟随浏览器（自动）</option>
                       <option value="zh" data-i18n="langOptZh">简体中文</option>
+                      <option value="zh-TW" data-i18n="langOptZhTw">繁體中文</option>
                       <option value="en" data-i18n="langOptEn">English</option>
+                      <option value="vi" data-i18n="langOptVi">Tiếng Việt</option>
+                      <option value="ja" data-i18n="langOptJa">日本語</option>
+                      <option value="ko" data-i18n="langOptKo">한국어</option>
                     </select>
                   </div>
                 </div>
@@ -6561,7 +6566,8 @@ function showAlert(msg, isOk = false) {
 function fmtTime(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso || '-';
-  const loc = currentLang === 'en' ? 'en-US' : 'zh-CN';
+  const LOCALE_MAP = { zh: 'zh-CN', 'zh-TW': 'zh-TW', en: 'en-US', vi: 'vi-VN', ja: 'ja-JP', ko: 'ko-KR' };
+  const loc = LOCALE_MAP[currentLang] || 'en-US';
   return d.toLocaleTimeString(loc, { hour12: false });
 }
 
@@ -7912,7 +7918,8 @@ function loadObProviderInputs(providerId) {
 
 function renderOnboardingStep() {
   document.getElementById('obStepProgress').textContent = T('obStepProgress', { step: onboardingStep });
-  document.getElementById('obLangToggleBtn').textContent = currentLang === 'zh' ? 'EN' : '中文';
+  const OB_NEXT_LANG_LABELS = { zh: '繁體', 'zh-TW': 'EN', en: 'VI', vi: '日本語', ja: '한국어', ko: '简体' };
+  document.getElementById('obLangToggleBtn').textContent = OB_NEXT_LANG_LABELS[currentLang] || 'EN';
   for (let i = 1; i <= 4; i += 1) {
     const stepEl = document.getElementById('obStep' + i);
     if (stepEl) stepEl.hidden = i !== onboardingStep;
@@ -8050,7 +8057,9 @@ async function persistOnboardingChoice(skipped) {
 }
 
 document.getElementById('obLangToggleBtn').addEventListener('click', async () => {
-  const nextLang = currentLang === 'zh' ? 'en' : 'zh';
+  const OB_LANG_ORDER = ['zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'];
+  const idx = OB_LANG_ORDER.indexOf(currentLang);
+  const nextLang = OB_LANG_ORDER[(idx + 1) % OB_LANG_ORDER.length];
   applyLanguage(nextLang);
   renderOnboardingStep();
   await chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', settings: { language: nextLang } });
@@ -8104,7 +8113,7 @@ switchPage(PAGE_TITLE_KEYS[initialHash] ? initialHash : 'queue');
 refreshState(true);
 `;
 
-  const readmeMd = `# 喷子杀手 / Troller Breaker Chrome Extension (v1.1.1 · BYOK)
+  const readmeMd = `# 喷子杀手 / Troller Breaker Chrome Extension (v1.1.2 · BYOK)
 
 > 不是为了“审查”，而是为了维护讨论，拒绝阴阳怪气。  
 > Built to protect real discussions—not to censor different opinions.
@@ -8113,7 +8122,7 @@ refreshState(true);
 - **四平台评论管理 / Multi-Platform**: 支持 **微博（自动删评）**、**X（自动隐藏回复）**、**即刻（自动折叠 + 不再通知）** 与 **Threads（自动对所有人隐藏 / Hide for everyone）**，每个平台可单独开启或关闭，并选择 **清理模式 / Auto-Clean** 或 **标记模式 / Flag Only**。
 - **后台定时检查 / Auto-Check Schedule**: 支持每 **1 / 5（推荐）/ 10 / 15 分钟** 自动检查新评论，全部汇总到统一的 **评论队列 / Comment Queue**。
 - **多 AI 模型支持（模型 · Base URL · Key）**: 支持 **Gemini Decision**（默认优先调用 Decision 2，限额满后自动降级至 Decision 1，Google 免费层级每个 Key 每日各 1 万次，单 Key 满足每日 2 万条评论检查）、**OpenAI Decisions API** 与 **TypeSafe Jev**，默认填好三家官方 Base URL，可手动修改为中转站或本地代理（如 \`http://127.0.0.1:...\`）。
-- **中英文界面切换 / Bilingual i18n**: 默认跟随浏览器语言，可在「设置 / Settings」随时切换简体中文或 English。
+- **多语言界面切换 / Multilingual i18n**: 默认跟随浏览器语言，可在「设置 / Settings」随时切换简体中文、繁體中文、English、Tiếng Việt、日本語或 한국어。
 - **本人自动白名单 / Owner Auto-Whitelist**: 自动识别各平台已登录的本人账号并跳过检测，不消耗额度。
 - **潜在喷子列表 / Repeat Offenders**: 非白名单账号被检测出恶意评论超过 3 次（≥ 4 次，含清理模式与标记模式）自动收录，支持一键加白名单移出或导出 CSV。
 - **本地保存密钥 / Strict BYOK**: 不内置任何 API Key，密钥只保存在你的浏览器本地 \`chrome.storage.local\`。
@@ -8137,7 +8146,7 @@ refreshState(true);
     {
       path: 'manifest.json',
       language: 'json',
-      description: 'Chrome Manifest V3 插件清单（v1.1.1，支持微博 / X / 即刻 / Threads、多 AI 模型与中英文界面）',
+      description: 'Chrome Manifest V3 插件清单（v1.1.2，支持微博 / X / 即刻 / Threads、多 AI 模型与六语界面）',
       content: manifestJson,
     },
     {
@@ -8198,7 +8207,7 @@ refreshState(true);
     {
       path: 'README.md',
       language: 'markdown',
-      description: 'v1.1.1 中英文安装与使用说明',
+      description: 'v1.1.2 多语言安装与使用说明',
       content: readmeMd,
     },
   ];

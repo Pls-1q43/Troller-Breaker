@@ -1,7 +1,7 @@
 <div align="center">
   <img src="public/icons/icon128.png" alt="喷子杀手 Troller Breaker Logo" width="88" height="88" />
   <h1>喷子杀手 · Troller Breaker</h1>
-  <p><strong>微博自动删评 · X 原生隐藏回复 · 即刻折叠免打扰 · Threads 对所有人隐藏 — 面向创作者的开源 AI 评论区守护 Chrome 插件（v1.1.1 · 严格 BYOK）</strong></p>
+  <p><strong>微博自动删评 · X 原生隐藏回复 · 即刻折叠免打扰 · Threads 对所有人隐藏 — 面向创作者的开源 AI 评论区守护 Chrome 插件（v1.1.2 · 严格 BYOK）</strong></p>
   <p><em>AI-powered comment moderator for Weibo, X (Twitter), Jike, and Threads — built to protect real discussions, not to censor different opinions.</em></p>
   <p>
     <a href="#简体中文">简体中文</a> ·
@@ -38,7 +38,7 @@
   - 自动识别各平台已登录的博主本人账号并加入白名单，支持手动跨平台白名单。
   - 自动汇总高频恶意账号（恶意评论 > 3 次）至「潜在喷子列表」，支持一键加白名单或导出 CSV。
   - 批量清理包含友善评论时强制弹窗二次确认；大批量操作自动按 10 条/批间隔执行，避免平台风控。
-  - 支持中英文双语界面（默认跟随浏览器语言），内置可一键脱敏导出的调试模式日志。
+  - 支持 **简体中文 / 繁體中文 / English / Tiếng Việt / 日本語 / 한국어** 六语界面（默认跟随浏览器语言），内置可一键脱敏导出的调试模式日志。
 
 ---
 
@@ -154,7 +154,7 @@ npm run build
   - Automatically detects and whitelists your own logged-in accounts across platforms, plus manual whitelisting.
   - Tracks **Repeat Offenders** (> 3 hostile comments) with one-click whitelisting and CSV export.
   - Double-confirmation warning whenever a bulk clean includes friendly replies, plus chunked execution (10 items/batch) to avoid platform rate limits.
-  - Full **Chinese & English UI** (auto-matches browser language) and an optional opt-in Debug Mode with automatic secret redaction.
+  - Full **6-language UI** (Simplified Chinese, Traditional Chinese, English, Vietnamese, Japanese, Korean — auto-matches browser language) and an optional opt-in Debug Mode with automatic secret redaction.
 
 ---
 

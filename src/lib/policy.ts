@@ -103,7 +103,37 @@ export function isValidDecisionProviderId(value: unknown): value is DecisionProv
 }
 
 export function normalizeExtensionLanguage(value: unknown): ExtensionLanguage {
-  return value === 'zh' || value === 'en' || value === 'auto' ? value : 'auto';
+  if (
+    value === 'zh' ||
+    value === 'zh-TW' ||
+    value === 'en' ||
+    value === 'vi' ||
+    value === 'ja' ||
+    value === 'ko' ||
+    value === 'auto'
+  ) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase().replace(/_/g, '-');
+    if (
+      lower === 'zh-tw' ||
+      lower === 'zh-hk' ||
+      lower === 'zh-mo' ||
+      lower === 'zh-hant' ||
+      lower.startsWith('zh-hant-')
+    ) {
+      return 'zh-TW';
+    }
+    if (lower === 'zh-cn' || lower === 'zh-sg' || lower === 'zh-hans' || lower.startsWith('zh-hans-')) {
+      return 'zh';
+    }
+    if (lower === 'vi' || lower.startsWith('vi-')) return 'vi';
+    if (lower === 'ja' || lower.startsWith('ja-')) return 'ja';
+    if (lower === 'ko' || lower.startsWith('ko-')) return 'ko';
+    if (lower === 'en' || lower.startsWith('en-')) return 'en';
+  }
+  return 'auto';
 }
 
 export function normalizeDecisionProviderSettings(

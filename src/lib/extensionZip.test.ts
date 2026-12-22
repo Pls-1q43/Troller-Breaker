@@ -71,8 +71,12 @@ test('buildClientExtensionZipBytes and buildClientExtensionZipBlob package compl
 
   const loaded = await JSZip.loadAsync(bytes);
   const fileEntries = Object.values(loaded.files).filter((entry) => !entry.dir);
-  assert.equal(fileEntries.length, 16, 'Expected 13 source files + 3 PNG icons in client ZIP');
+  assert.equal(fileEntries.length, 20, 'Expected 17 source files + 3 PNG icons in client ZIP');
   assert.ok(loaded.file('manifest.json'));
+  assert.ok(loaded.file('_locales/zh_TW/messages.json'));
+  assert.ok(loaded.file('_locales/vi/messages.json'));
+  assert.ok(loaded.file('_locales/ja/messages.json'));
+  assert.ok(loaded.file('_locales/ko/messages.json'));
   assert.ok(loaded.file('background.js'));
   assert.ok(loaded.file('icons/icon16.png'));
   assert.ok(loaded.file('icons/icon48.png'));
@@ -88,14 +92,14 @@ test('buildClientExtensionZipBytes and buildClientExtensionZipBlob package compl
   assert.ok(bgText.includes('"pollIntervalMinutes": 10'));
 
   const manifestObj = JSON.parse(await loaded.file('manifest.json')!.async('string'));
-  assert.equal(manifestObj.version, '1.1.1');
+  assert.equal(manifestObj.version, '1.1.2');
 
   const blob = await buildClientExtensionZipBlob(policyPatch);
   assert.equal(blob.type, 'application/zip');
   assert.ok(blob.size > 10_000);
 });
 
-test('CWS v1.1.1 launch kit documents, character limits, and bundled 128px icon are publish-ready', async () => {
+test('CWS v1.1.2 launch kit documents, character limits, and bundled 128px icon are publish-ready', async () => {
   const {
     CWS_KIT_VERSION,
     CWS_LAUNCH_KIT,
@@ -104,15 +108,15 @@ test('CWS v1.1.1 launch kit documents, character limits, and bundled 128px icon 
     getCwsStoreIconBlob,
   } = await import('./cwsLaunchKit');
 
-  assert.equal(CWS_KIT_VERSION, '1.1.1');
-  assert.equal(CWS_LAUNCH_KIT.version, '1.1.1');
+  assert.equal(CWS_KIT_VERSION, '1.1.2');
+  assert.equal(CWS_LAUNCH_KIT.version, '1.1.2');
   assert.ok(CWS_LAUNCH_KIT.listing.zh.name.length <= 75);
   assert.ok(CWS_LAUNCH_KIT.listing.en.name.length <= 75);
   assert.ok(CWS_LAUNCH_KIT.listing.zh.summary.length <= 132);
   assert.ok(CWS_LAUNCH_KIT.listing.en.summary.length <= 132);
 
   const listingMd = buildCwsStoreListingMarkdown();
-  assert.ok(listingMd.includes('v1.1.1'));
+  assert.ok(listingMd.includes('v1.1.2'));
   assert.ok(listingMd.includes('Threads'));
   assert.ok(listingMd.includes('Hide for everyone'));
   assert.ok(listingMd.includes('assets/en/screenshot-1-queue-1280x800.png'));
@@ -136,18 +140,27 @@ test('CWS v1.1.1 launch kit documents, character limits, and bundled 128px icon 
   const fs = await import('node:fs');
   const privacyHtml = fs.readFileSync('docs/privacy.html', 'utf8');
   assert.ok(privacyHtml.includes('Troller Breaker'));
-  assert.ok(privacyHtml.includes('v1.1.1'));
+  assert.ok(privacyHtml.includes('v1.1.2'));
   assert.ok(privacyHtml.includes('Threads'));
   assert.ok(privacyHtml.includes('threads.com'));
   assert.ok(privacyHtml.toLowerCase().includes('hide for everyone'));
   assert.ok(privacyHtml.includes('对所有人隐藏'));
+  assert.ok(privacyHtml.includes('隱私政策（繁體中文）'));
+  assert.ok(privacyHtml.includes('Chính sách quyền riêng tư (Tiếng Việt)'));
+  assert.ok(privacyHtml.includes('プライバシーポリシー（日本語）'));
+  assert.ok(privacyHtml.includes('개인정보처리방침 (한국어)'));
   assert.ok(privacyHtml.includes('Gemini Decision'));
 
   const indexHtml = fs.readFileSync('docs/index.html', 'utf8');
-  assert.ok(indexHtml.includes('v1.1.1'));
+  assert.ok(indexHtml.includes('v1.1.2'));
   assert.ok(indexHtml.includes('Threads'));
   assert.ok(indexHtml.includes('Hide for everyone'));
   assert.ok(indexHtml.includes('对所有人隐藏'));
+  assert.ok(indexHtml.includes('繁體中文'));
+  assert.ok(indexHtml.includes('Tiếng Việt'));
+  assert.ok(indexHtml.includes('日本語'));
+  assert.ok(indexHtml.includes('한국어'));
+  assert.ok(indexHtml.includes('評論區，'));
   assert.ok(indexHtml.includes('评论区，'));
   assert.ok(indexHtml.includes('留给好好说话的人。'));
   assert.ok(indexHtml.includes('帮你自动删除/隐藏'));

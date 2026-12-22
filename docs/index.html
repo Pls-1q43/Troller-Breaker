@@ -210,6 +210,7 @@
 
     .lang-switch {
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
       padding: 3px;
       background: var(--surface-subtle);
@@ -220,7 +221,7 @@
 
     .lang-switch button {
       min-height: 34px;
-      padding: 4px 12px;
+      padding: 4px 10px;
       border: none;
       border-radius: 6px;
       background: transparent;
@@ -1034,12 +1035,16 @@
             <span class="meta-sep" aria-hidden="true">·</span>
             <span data-i18n="metaLicense">MIT 开源</span>
             <span class="meta-sep" aria-hidden="true">·</span>
-            <span>v1.1.1</span>
+            <span>v1.1.2</span>
           </div>
 
           <div class="lang-switch" role="group" aria-label="Language switcher">
             <button type="button" id="lang-zh" aria-pressed="true">简体中文</button>
+            <button type="button" id="lang-zh-tw" aria-pressed="false">繁體中文</button>
             <button type="button" id="lang-en" aria-pressed="false">English</button>
+            <button type="button" id="lang-vi" aria-pressed="false">Tiếng Việt</button>
+            <button type="button" id="lang-ja" aria-pressed="false">日本語</button>
+            <button type="button" id="lang-ko" aria-pressed="false">한국어</button>
           </div>
         </div>
 
@@ -1415,7 +1420,7 @@
       <div>
         <strong data-i18n="footerBrand">喷子杀手 · Troller Breaker</strong>
         <span class="meta-sep" aria-hidden="true"> · </span>
-        <span>v1.1.1</span>
+        <span>v1.1.2</span>
         <span class="meta-sep" aria-hidden="true"> · </span>
         <span>MIT License</span>
         <span class="meta-sep" aria-hidden="true"> · </span>
@@ -1552,6 +1557,124 @@
           footerAuthor: '作者 @评论尸',
           footerPrivacy: '隐私政策',
         },
+        'zh-TW': {
+          pageTitle: '噴子殺手 · Troller Breaker — 開源 AI 評論區守護 Chrome 擴展',
+          brandName: '噴子殺手',
+          navFeatures: '核心能力',
+          navInstall: '安裝指南',
+          navFaq: '常見問題',
+          navPrivacy: '隱私政策',
+          navCta: '取得擴展',
+          metaType: 'Chrome 擴展',
+          metaLicense: 'MIT 開源',
+          heroTitle: '評論區，\n留給好好說話的人。',
+          heroLead:
+            '噴子殺手（Troller Breaker）是一款開源 Chrome 擴展，幫你自動刪除/隱藏微博、X、即刻與 Threads 評論區裡的惡意挑刺、陰陽怪氣和人身攻擊，同時完整保留理性反駁與建設性觀點。',
+          heroPrimaryCta: '安裝 Chrome 擴展',
+          heroPrivacyLink: '閱讀隱私政策',
+          heroSourceLink: '查看原始碼',
+          stat1Label: '免費額度（單 Key）',
+          stat1Value: '20,000 次 / 天',
+          stat2Label: '資料架構',
+          stat2Value: 'BYOK 直連 · 零中轉伺服器',
+          stat3Label: '支援平台',
+          stat3Value: '微博 · X · 即刻 · Threads',
+          demoTitle: '即時判定範例（點擊切換）',
+          sampleTab0: '微博 · 諷刺挖苦',
+          sampleTab1: 'X · 攻擊性反問',
+          sampleTab2: 'Threads · 嘲諷挑刺',
+          sampleTab3: '即刻 · 理性不同觀點',
+          metricProb: '不友善機率',
+          metricHostility: '敵意等級',
+          metricAction: '執行動作',
+          capTitle: '把該做的做透，不打擾正常討論',
+          capDesc: '每個平台獨立開關與模式，所有敏感憑證只留存在你的瀏覽器本地。',
+          bento1Title: '多平台獨立策略',
+          bento1Desc:
+            '每個平台均可獨立配置為「清理模式」或「標記模式（僅標記、不自動執行）」，並自動將你已登入的本人帳號加入白名單。',
+          tblPlatform: '平台',
+          tblAction: '自動處理動作',
+          tblMode: '策略控制',
+          pWeibo: '微博',
+          pWeiboAct: '呼叫官方介面自動刪除評論',
+          pWeiboMode: '獨立開關 · 清理 / 標記模式',
+          pXAct: '呼叫原生 Hide reply 隱藏回覆',
+          pXMode: '獨立開關 · 清理 / 標記模式',
+          pJike: '即刻',
+          pJikeAct: '摺疊評論並設為不再通知',
+          pJikeMode: '獨立開關 · 清理 / 標記模式',
+          pThreadsAct: '呼叫原生 Hide for everyone 對所有人隱藏',
+          pThreadsMode: '獨立開關 · 清理 / 標記模式',
+          bento2Title: '五維度校準識別',
+          bento2Desc: '不是粗暴關鍵字屏蔽，而是結合原帖上下文區分正常質疑與惡意情緒垃圾：',
+          dim1T: '吹毛求疵 / 挑刺',
+          dim1D: '專抓細枝末節無理抬槓',
+          dim2T: '惡意反問 / 陰陽怪氣',
+          dim2D: '質疑動機、攻擊性反問',
+          dim3T: '挑釁 / 引戰',
+          dim3D: '刻意激怒、拉踩帶節奏',
+          dim4T: '辱罵 / 人身攻擊 · 諷刺挖苦',
+          dim4D: '直接貶損與冷嘲熱諷',
+          bento3Title: '支援多種決策模型',
+          bento3Desc:
+            '嚴格自帶金鑰（BYOK），由瀏覽器直連你選定的模型服務商，也支援自訂 Base URL 與代理閘道。',
+          provRec: '推薦',
+          prov1Desc:
+            '優先呼叫 Decision 2，限額滿後自動降級至 Decision 1；免費層級單 Key 每日共 2 萬次檢查額度。',
+          prov2Desc: '原生相容 OpenAI Decisions 介面，支援自訂 Base URL 或企業中轉服務。',
+          prov3Desc:
+            'TypeSafe System One 決策模型，僅按輸入計費（$0.042/百萬 tokens，輸出免費），檢查 1 萬條評論約 $0.35–$0.45（約 ¥2.5–¥3）。',
+          bento4Title: '零開發者伺服器與防誤傷機制',
+          bento4Desc: '所有 API Key、白名單與處理記錄僅儲存在你本機的 Chrome 儲存中，不經過任何開發者中轉伺服器。',
+          g1T: '潛在噴子列表',
+          g1D: '自動匯總惡意評論超過 3 次的高頻帳號，支援一鍵加白名單或匯出 CSV。',
+          g2T: '友善評論二次確認',
+          g2D: '批次操作只要包含低敵意友善評論，強制彈出二次確認，防止誤刪。',
+          instTitle: '安裝與上手，一分鐘完成',
+          instDesc: '支援透過 Chrome 線上應用程式商店安裝，也可直接下載 GitHub Releases 開源壓縮檔離線載入。',
+          tabUnpacked: 'GitHub Releases 離線安裝',
+          tabCws: 'Chrome 應用程式商店安裝（推薦）',
+          unpackedTitle: '非商店模式：4 步載入開源擴展',
+          unpackedSub: '無需開發環境，直接解壓即可在 Chrome / Edge / Arc 中使用。',
+          unpackedCta: '前往 GitHub Releases 下載 ZIP',
+          uStep1T: '下載並解壓 ZIP',
+          uStep1D: '在 Releases 下載 troller-breaker-chrome-ext.zip，解壓到一個固定目錄（後續勿移動該目錄）。',
+          uStep2T: '開啟擴展管理頁',
+          uStep2D: '在 Chrome 網址列輸入 chrome://extensions，開啟右上角「開發人員模式」。',
+          uStep3T: '載入未封裝項目',
+          uStep3D: '點擊左上角「載入未封裝項目」，選中包含 manifest.json 的資料夾。',
+          uStep4T: '填入 API Key',
+          uStep4D: '在自動彈出的引導頁貼上 Google AI Studio 金鑰並選擇平台，即可開始守護評論區。',
+          cwsTitle: '一鍵安裝，並完成首次配置',
+          cwsSub: '從 Chrome 應用程式商店直接安裝，使用 Google 帳號即可免費建立 Gemini Decision API Key。',
+          cwsInstallCta: '前往 Chrome 應用程式商店安裝',
+          cwsKeyCta: '取得免費 Gemini API Key',
+          cStep1T: '選擇守護平台與模式',
+          cStep1D: '勾選微博、X、即刻或 Threads。建議先開啟「標記模式」觀察 1–2 輪判定結果，確認符合需求再切至「清理模式」。',
+          cStep2T: '配置 BYOK 決策模型',
+          cStep2D: '貼上 Gemini API Key 即可享受 Decision 2 → Decision 1 自動降級（免費每日 2 萬次）；也支援 OpenAI、Jev 或自訂代理。',
+          cStep3T: '保持瀏覽器登入狀態',
+          cStep3D: '在同一 Chrome 瀏覽器中正常登入對應平台，擴展將按設定間隔自動靜默巡檢新評論。',
+          faqTitle: '常見問題',
+          faq1Q: '會誤刪正常反對意見或理性批評嗎？',
+          faq1A:
+            '不會一刀切。模型結合原帖上下文獨立評估敵意與語氣，理性反駁、觀點分歧與善意建議會被保留；你也可以先用「標記模式」覆核，並隨時調整不友善閾值或加入白名單。',
+          faq2Q: '我的 API Key 和帳號 Cookie 安全嗎？',
+          faq2A:
+            '不經過開發者伺服器。API Key 僅儲存在 chrome.storage.local 中，檢測評論時由你的瀏覽器直連所選 AI 介面；平台工作階段 Cookie 絕不會被傳送至任何第三方網域。',
+          faq3Q: 'AI 呼叫需要花錢嗎？',
+          faq3A:
+            '預設推薦 Google Gemini Decision。目前 Google 免費層級為 Decision 2 與 Decision 1 每個 Key 每日各提供 1 萬次呼叫額度，擴展會自動降級銜接，單 Key 免費即可覆蓋每日 2 萬條評論檢查。',
+          faq4Q: '為什麼 X、即刻和 Threads 不是直接刪除評論？',
+          faq4A:
+            '各平台權限機制不同：微博允許原博作者直接刪評，X 提供原生「隱藏回覆（Hide reply）」，即刻提供摺疊評論與不再通知，Threads 則提供原生「對所有人隱藏（Hide for everyone）」。噴子殺手會為每個平台呼叫最貼合原生的治理介面。',
+          faq5Q: '可以在多台裝置或多個瀏覽器中同時使用嗎？',
+          faq5A:
+            '建議僅在一台裝置的單個瀏覽器中安裝並啟用本擴展。由於佇列與已處理記錄僅儲存在目前瀏覽器本地、不跨裝置同步，多裝置或多瀏覽器同時執行可能導致佇列操作衝突，以及對同一批評論重複呼叫 API 消耗額外額度。',
+          footerBrand: '噴子殺手 · Troller Breaker',
+          footerAuthor: '作者 @评论尸',
+          footerPrivacy: '隱私政策',
+        },
         en: {
           pageTitle: 'Troller Breaker — Open-Source AI Comment Moderator for Chrome',
           brandName: 'Troller Breaker',
@@ -1674,6 +1797,360 @@
           footerAuthor: 'Built by @JeffreyCalm',
           footerPrivacy: 'Privacy Policy',
         },
+        vi: {
+          pageTitle: 'Troller Breaker — Tiện ích Chrome mã nguồn mở bảo vệ khu vực bình luận bằng AI',
+          brandName: 'Troller Breaker',
+          navFeatures: 'Tính năng',
+          navInstall: 'Cài đặt',
+          navFaq: 'Câu hỏi thường gặp',
+          navPrivacy: 'Quyền riêng tư',
+          navCta: 'Tải tiện ích',
+          metaType: 'Tiện ích Chrome',
+          metaLicense: 'Mã nguồn mở MIT',
+          heroTitle: 'Trả lại khu vực bình luận,\ncho những người biết lắng nghe.',
+          heroLead:
+            'Troller Breaker là tiện ích Chrome mã nguồn mở giúp tự động xóa hoặc ẩn các bình luận bắt bẻ ác ý, mỉa mai ngầm và công kích cá nhân trên Weibo, X (Twitter), Jike và Threads — đồng thời giữ trọn phản biện lý trí và góc nhìn xây dựng.',
+          heroPrimaryCta: 'Cài tiện ích Chrome',
+          heroPrivacyLink: 'Chính sách quyền riêng tư',
+          heroSourceLink: 'Xem mã nguồn',
+          stat1Label: 'Hạn mức miễn phí (1 Key)',
+          stat1Value: '20.000 lượt / ngày',
+          stat2Label: 'Kiến trúc dữ liệu',
+          stat2Value: 'BYOK trực tiếp · Không máy chủ trung gian',
+          stat3Label: 'Nền tảng hỗ trợ',
+          stat3Value: 'Weibo · X · Jike · Threads',
+          demoTitle: 'Ví dụ đánh giá trực tiếp (Nhấn để chuyển)',
+          sampleTab0: 'Weibo · Châm biếm mỉa mai',
+          sampleTab1: 'X · Hỏi vặn công kích',
+          sampleTab2: 'Threads · Chế giễu bắt bẻ',
+          sampleTab3: 'Jike · Quan điểm khác biệt lý trí',
+          metricProb: 'Thiếu thiện chí',
+          metricHostility: 'Mức thù địch',
+          metricAction: 'Hành động xử lý',
+          capTitle: 'Làm trọn việc cần làm, không làm phiền thảo luận lành mạnh',
+          capDesc: 'Mỗi nền tảng có công tắc và chế độ riêng; mọi thông tin nhạy cảm chỉ lưu cục bộ trên trình duyệt của bạn.',
+          bento1Title: 'Chính sách độc lập theo từng nền tảng',
+          bento1Desc:
+            'Tùy chọn «Chế độ Dọn dẹp» hoặc «Chế độ Gắn cờ (chỉ đánh dấu, không tự động thực thi)» cho từng nền tảng, đồng thời tự động đưa tài khoản của bạn vào danh sách trắng.',
+          tblPlatform: 'Nền tảng',
+          tblAction: 'Hành động tự động',
+          tblMode: 'Kiểm soát chế độ',
+          pWeibo: 'Weibo',
+          pWeiboAct: 'Tự động xóa bình luận qua API chính thức',
+          pWeiboMode: 'Công tắc riêng · Dọn dẹp / Gắn cờ',
+          pXAct: 'Gọi tính năng gốc Hide reply để ẩn phản hồi',
+          pXMode: 'Công tắc riêng · Dọn dẹp / Gắn cờ',
+          pJike: 'Jike',
+          pJikeAct: 'Thu gọn bình luận và tắt thông báo',
+          pJikeMode: 'Công tắc riêng · Dọn dẹp / Gắn cờ',
+          pThreadsAct: 'Gọi tính năng gốc Hide for everyone ẩn với mọi người',
+          pThreadsMode: 'Công tắc riêng · Dọn dẹp / Gắn cờ',
+          bento2Title: 'Nhận diện hiệu chuẩn theo 5 chiều',
+          bento2Desc: 'Không chặn từ khóa thô cứng mà xét cùng ngữ cảnh bài gốc để phân biệt góp ý thẳng thắn với rác cảm xúc:',
+          dim1T: 'Bới lông tìm vết / Bắt bẻ',
+          dim1D: 'Soi mói tiểu tiết và tranh cãi vô lý',
+          dim2T: 'Hỏi vặn ác ý / Mỉa mai ngầm',
+          dim2D: 'Nghi ngờ động cơ và hỏi vặn mang tính công kích',
+          dim3T: 'Khiêu khích / Gây war',
+          dim3D: 'Cố tình kích động và dẫn dắt xung đột',
+          dim4T: 'Lăng mạ / Công kích cá nhân · Châm biếm',
+          dim4D: 'Xúc phạm trực tiếp và chế giễu trịch thượng',
+          bento3Title: 'Hỗ trợ nhiều mô hình quyết định',
+          bento3Desc:
+            'Chuẩn BYOK (tự mang khóa) kết nối thẳng từ trình duyệt tới nhà cung cấp bạn chọn, hỗ trợ Base URL tùy chỉnh và proxy.',
+          provRec: 'Khuyên dùng',
+          prov1Desc:
+            'Ưu tiên Decision 2 và tự động hạ cấp sang Decision 1 khi đầy hạn mức — miễn phí 20.000 lượt kiểm tra/ngày cho mỗi Key.',
+          prov2Desc: 'Tương thích chuẩn OpenAI Decisions API, hỗ trợ Base URL tùy chỉnh hoặc cổng trung chuyển doanh nghiệp.',
+          prov3Desc:
+            'Mô hình quyết định TypeSafe System One, chỉ tính phí đầu vào ($0.042/1M tokens, đầu ra miễn phí) — khoảng $0.35–$0.45 cho 10.000 bình luận.',
+          bento4Title: 'Không máy chủ nhà phát triển & Cơ chế chống xóa nhầm',
+          bento4Desc: 'Toàn bộ API Key, danh sách trắng và nhật ký chỉ lưu trong Chrome cục bộ, không đi qua máy chủ trung gian nào.',
+          g1T: 'Danh sách tài khoản đáng chú ý',
+          g1D: 'Tự động tổng hợp các tài khoản có hơn 3 bình luận ác ý, hỗ trợ thêm danh sách trắng hoặc xuất CSV chỉ với 1 chạm.',
+          g2T: 'Xác nhận hai bước cho bình luận thân thiện',
+          g2D: 'Khi thao tác hàng loạt có chứa bình luận thân thiện, hệ thống bắt buộc hỏi xác nhận lại để tránh xóa nhầm.',
+          instTitle: 'Cài đặt và sử dụng trong một phút',
+          instDesc: 'Cài trực tiếp từ Chrome Web Store hoặc tải gói ZIP mã nguồn mở từ GitHub Releases để nạp thủ công.',
+          tabUnpacked: 'Cài ngoại tuyến từ GitHub Releases',
+          tabCws: 'Cài từ Chrome Web Store (Khuyên dùng)',
+          unpackedTitle: 'Cài ngoài cửa hàng: 4 bước nạp tiện ích',
+          unpackedSub: 'Không cần môi trường lập trình, giải nén là chạy trên Chrome / Edge / Arc.',
+          unpackedCta: 'Tải ZIP trên GitHub Releases',
+          uStep1T: 'Tải và giải nén ZIP',
+          uStep1D: 'Tải troller-breaker-chrome-ext.zip tại Releases và giải nén vào một thư mục cố định (không di chuyển sau đó).',
+          uStep2T: 'Mở trang quản lý tiện ích',
+          uStep2D: 'Nhập chrome://extensions trên thanh địa chỉ Chrome và bật «Chế độ dành cho nhà phát triển» ở góc trên phải.',
+          uStep3T: 'Tải tiện ích đã giải nén',
+          uStep3D: 'Nhấn «Tải tiện ích đã giải nén» ở góc trên trái và chọn thư mục chứa tệp manifest.json.',
+          uStep4T: 'Nhập API Key',
+          uStep4D: 'Dán khóa Google AI Studio miễn phí trong trình hướng dẫn tự động mở ra và chọn nền tảng cần bảo vệ.',
+          cwsTitle: 'Cài đặt một chạm và hoàn tất cấu hình đầu tiên',
+          cwsSub: 'Cài trực tiếp từ Chrome Web Store và dùng tài khoản Google để tạo miễn phí Gemini Decision API Key.',
+          cwsInstallCta: 'Thêm vào Chrome',
+          cwsKeyCta: 'Lấy Gemini API Key miễn phí',
+          cStep1T: 'Chọn nền tảng và chế độ',
+          cStep1D: 'Chọn Weibo, X, Jike hoặc Threads. Nên bật «Chế độ Gắn cờ» 1–2 lượt trước khi chuyển sang «Chế độ Dọn dẹp».',
+          cStep2T: 'Cấu hình mô hình BYOK',
+          cStep2D: 'Dán Gemini API Key để dùng tự động chuyển Decision 2 → Decision 1 (20.000 lượt miễn phí/ngày), hoặc chọn OpenAI, Jev hay proxy riêng.',
+          cStep3T: 'Giữ trạng thái đăng nhập trình duyệt',
+          cStep3D: 'Đăng nhập bình thường các nền tảng trên cùng trình duyệt Chrome để tiện ích tự động kiểm tra định kỳ trong nền.',
+          faqTitle: 'Câu hỏi thường gặp',
+          faq1Q: 'Tiện ích có xóa nhầm ý kiến trái chiều hoặc phê bình lý trí không?',
+          faq1A:
+            'Không đánh đồng. Mô hình xét cả ngữ cảnh bài gốc để đánh giá mức độ thù địch, giữ nguyên phản biện lý trí và góp ý thiện chí; bạn cũng có thể dùng «Chế độ Gắn cờ», chỉnh ngưỡng hoặc thêm danh sách trắng bất cứ lúc nào.',
+          faq2Q: 'API Key và Cookie tài khoản của tôi có an toàn không?',
+          faq2A:
+            'Hoàn toàn không qua máy chủ nhà phát triển. API Key chỉ lưu trong chrome.storage.local và trình duyệt kết nối thẳng tới nhà cung cấp AI bạn chọn; Cookie phiên đăng nhập không bao giờ bị gửi sang tên miền bên thứ ba.',
+          faq3Q: 'Gọi AI có tốn phí không?',
+          faq3A:
+            'Mặc định khuyên dùng Google Gemini Decision. Gói miễn phí hiện tại của Google cấp 10.000 lượt/ngày cho Decision 2 và 10.000 lượt/ngày cho Decision 1 trên mỗi Key, tiện ích tự động chuyển tiếp giúp kiểm tra miễn phí 20.000 bình luận mỗi ngày.',
+          faq4Q: 'Tại sao X, Jike và Threads không xóa thẳng bình luận?',
+          faq4A:
+            'Mỗi nền tảng cung cấp quyền quản trị khác nhau cho tác giả bài viết: Weibo cho phép xóa bình luận, X hỗ trợ Hide reply, Jike hỗ trợ thu gọn & tắt thông báo, còn Threads hỗ trợ Hide for everyone. Troller Breaker sử dụng đúng thao tác gốc của từng nền tảng.',
+          faq5Q: 'Có thể dùng đồng thời trên nhiều thiết bị hoặc nhiều trình duyệt không?',
+          faq5A:
+            'Khuyến nghị chỉ bật tiện ích trên một trình duyệt ở một thiết bị. Vì hàng đợi và lịch sử xử lý chỉ lưu cục bộ không đồng bộ giữa các thiết bị, chạy đồng thời nhiều nơi có thể gây xung đột thao tác và gọi trùng API.',
+          footerBrand: 'Troller Breaker',
+          footerAuthor: 'Tác giả @评论尸',
+          footerPrivacy: 'Chính sách quyền riêng tư',
+        },
+        ja: {
+          pageTitle: 'Troller Breaker — オープンソース AI コメント管理 Chrome 拡張機能',
+          brandName: 'Troller Breaker',
+          navFeatures: '主な機能',
+          navInstall: 'インストール',
+          navFaq: 'よくある質問',
+          navPrivacy: 'プライバシー',
+          navCta: '拡張機能を入手',
+          metaType: 'Chrome 拡張機能',
+          metaLicense: 'MIT オープンソース',
+          heroTitle: 'コメント欄を、\nまともに話し合える人の場所へ。',
+          heroLead:
+            'Troller Breaker は、Weibo・X (Twitter)・Jike・Threads のコメント欄から悪意ある揚げ足取りや嫌味、人格攻撃を自動で削除・非表示にし、理性的な反論や建設的な意見をしっかり残すオープンソース Chrome 拡張機能です。',
+          heroPrimaryCta: 'Chrome 拡張機能を追加',
+          heroPrivacyLink: 'プライバシーポリシー',
+          heroSourceLink: 'ソースコード',
+          stat1Label: '無料枠（1 Key）',
+          stat1Value: '20,000 回 / 日',
+          stat2Label: 'データ構造',
+          stat2Value: 'BYOK 直結 · 中継サーバーなし',
+          stat3Label: '対応プラットフォーム',
+          stat3Value: 'Weibo · X · Jike · Threads',
+          demoTitle: 'リアルタイム判定デモ（クリックで切替）',
+          sampleTab0: 'Weibo · 皮肉・嘲笑',
+          sampleTab1: 'X · 攻撃的な反問',
+          sampleTab2: 'Threads · 嫌味・難癖',
+          sampleTab3: 'Jike · 理性的な異論',
+          metricProb: '不友善確率',
+          metricHostility: '敵意レベル',
+          metricAction: '実行アクション',
+          capTitle: '必要な対処だけ徹底し、健全な議論を妨げない',
+          capDesc: 'プラットフォームごとに独立したオン/オフとモードを備え、認証情報はすべてローカルブラウザ内に留まります。',
+          bento1Title: 'プラットフォーム別ポリシー制御',
+          bento1Desc:
+            '各プラットフォームを「自動整理モード」または「フラグモード（記録のみ・自動実行なし）」で個別に設定でき、ログイン中の本人アカウントは自動でホワイトリスト登録されます。',
+          tblPlatform: 'プラットフォーム',
+          tblAction: '自動処理アクション',
+          tblMode: 'ポリシー制御',
+          pWeibo: 'Weibo',
+          pWeiboAct: '公式 API 経由でコメントを自動削除',
+          pWeiboMode: '個別スイッチ · 自動整理 / フラグ',
+          pXAct: 'ネイティブの Hide reply で返信を非表示',
+          pXMode: '個別スイッチ · 自動整理 / フラグ',
+          pJike: 'Jike',
+          pJikeAct: 'コメントを折りたたみ＆通知オフ',
+          pJikeMode: '個別スイッチ · 自動整理 / フラグ',
+          pThreadsAct: 'ネイティブの Hide for everyone で全員から非表示',
+          pThreadsMode: '個別スイッチ · 自動整理 / フラグ',
+          bento2Title: '5 次元の校正済み判定',
+          bento2Desc: '単純な NG ワード除外ではなく、元の投稿文脈を踏まえて正当な疑問と悪意あるノイズを見分けます：',
+          dim1T: '揚げ足取り / 難癖',
+          dim1D: '些細な点への過剰な絡み・理不尽な責め',
+          dim2T: '悪意ある反問 / 嫌味',
+          dim2D: '動機の邪推や攻撃的な反問',
+          dim3T: '挑発 / 煽り',
+          dim3D: '意図的な対立煽り・レッテル貼り',
+          dim4T: '侮辱 / 人格攻撃 · 皮肉',
+          dim4D: '直接的な貶めと冷笑・嘲笑',
+          bento3Title: '複数の判定モデルに対応',
+          bento3Desc:
+            '厳格な BYOK 方式でブラウザから選択したプロバイダーへ直接通信。カスタム Base URL やローカルプロキシにも対応します。',
+          provRec: '推奨',
+          prov1Desc:
+            'Decision 2 を優先し、上限到達時は Decision 1 へ自動フォールバック。無料枠で 1 Key あたり毎日 2 万件のチェックに対応。',
+          prov2Desc: 'OpenAI Decisions API にネイティブ対応し、カスタム Base URL や中継サービスも利用可能。',
+          prov3Desc:
+            'TypeSafe System One 判定モデル（入力のみ課金 $0.042/100 万トークン・出力無料）。1 万件チェックあたり約 $0.35–$0.45。',
+          bento4Title: '開発者サーバーゼロ＆誤操作防止',
+          bento4Desc: 'API Key・ホワイトリスト・処理履歴はすべてお使いの Chrome ローカルストレージにのみ保存され、開発者サーバーを一切経由しません。',
+          g1T: '要注意アカウント一覧',
+          g1D: '悪意あるコメントが 3 回を超えたアカウントを自動集計。ワンクリックでホワイトリスト追加や CSV 出力が可能。',
+          g2T: '友好コメントの二重確認',
+          g2D: '一括処理に低敵意の友好的なコメントが含まれる場合、誤削除を防ぐため確認ダイアログを強制表示します。',
+          instTitle: '1 分でインストールしてすぐ開始',
+          instDesc: 'Chrome ウェブストアからワンクリック導入するか、GitHub Releases のオープンソース ZIP を直接読み込めます。',
+          tabUnpacked: 'GitHub Releases から手動導入',
+          tabCws: 'Chrome ウェブストアから導入（推奨）',
+          unpackedTitle: 'ストア外導入：4 ステップで読み込み',
+          unpackedSub: '開発環境は不要。解凍するだけで Chrome / Edge / Arc で動作します。',
+          unpackedCta: 'GitHub Releases で ZIP をダウンロード',
+          uStep1T: 'ZIP をダウンロードして解凍',
+          uStep1D: 'Releases から troller-breaker-chrome-ext.zip を入手し、移動しない固定フォルダに解凍します。',
+          uStep2T: '拡張機能管理ページを開く',
+          uStep2D: 'Chrome のアドレスバーに chrome://extensions と入力し、右上の「デベロッパーモード」をオンにします。',
+          uStep3T: 'パッケージ化されていない拡張機能を読み込む',
+          uStep3D: '左上の「パッケージ化されていない拡張機能を読み込む」から manifest.json を含むフォルダを選択します。',
+          uStep4T: 'API Key を入力',
+          uStep4D: '自動で開くガイド画面に無料の Google AI Studio キーを貼り付け、プラットフォームを選べば完了です。',
+          cwsTitle: 'ワンクリック導入と初回セットアップ',
+          cwsSub: 'Chrome ウェブストアから直接追加し、Google アカウントで無料の Gemini Decision API Key を作成できます。',
+          cwsInstallCta: 'Chrome に追加',
+          cwsKeyCta: '無料の Gemini API Key を取得',
+          cStep1T: '対象プラットフォームとモードを選択',
+          cStep1D: 'Weibo・X・Jike・Threads から選択。まずは「フラグモード」で 1〜2 回様子を見てから「自動整理モード」に切り替えるのがおすすめです。',
+          cStep2T: 'BYOK 判定モデルを設定',
+          cStep2D: 'Gemini API Key を貼り付けるだけで Decision 2 → Decision 1 自動切替（無料毎日 2 万回）が使えます。OpenAI・Jev・カスタムプロキシにも対応。',
+          cStep3T: 'ブラウザのログイン状態を維持',
+          cStep3D: '同じ Chrome ブラウザで各プラットフォームにログインしていれば、設定した間隔でバックグラウンド巡回が自動実行されます。',
+          faqTitle: 'よくある質問',
+          faq1Q: '正当な反対意見や理性的な批判まで誤って削除されませんか？',
+          faq1A:
+            '画一的な削除は行いません。モデルが元の投稿文脈を含めて敵意とトーンを独立評価し、理性的な反論や建設的な助言は残します。まずは「フラグモード」で確認し、しきい値調整やホワイトリスト登録も可能です。',
+          faq2Q: 'API Key やアカウントの Cookie は安全ですか？',
+          faq2A:
+            '開発者サーバーは一切経由しません。API Key は chrome.storage.local のみに保存され、判定時はブラウザから選択した AI API へ直接送信されます。各プラットフォームの Cookie が外部ドメインへ送信されることはありません。',
+          faq3Q: 'AI の利用料金はかかりますか？',
+          faq3A:
+            'デフォルト推奨の Google Gemini Decision では、現在の Google 無料枠として 1 Key あたり Decision 2 と Decision 1 が各 1 日 1 万回提供されており、自動フォールバックにより無料で毎日 2 万件のコメント判定が可能です。',
+          faq4Q: 'なぜ X・Jike・Threads は直接削除ではなく非表示や折りたたみなのですか？',
+          faq4A:
+            'プラットフォームごとに投稿者へ提供される管理権限が異なるためです。Weibo は削除、X は Hide reply、Jike は折りたたみ＋通知オフ、Threads は Hide for everyone に対応しており、各プラットフォームのネイティブ機能を使用します。',
+          faq5Q: '複数の端末やブラウザで同時に利用できますか？',
+          faq5A:
+            '1 台の端末の 1 つのブラウザでのみ有効化することをおすすめします。キューや処理履歴は端末ローカルのみに保存され同期されないため、複数同時起動すると操作の競合や重複 API 呼び出しが発生する可能性があります。',
+          footerBrand: 'Troller Breaker',
+          footerAuthor: '作者 @评论尸',
+          footerPrivacy: 'プライバシーポリシー',
+        },
+        ko: {
+          pageTitle: 'Troller Breaker — 오픈소스 AI 댓글 관리 Chrome 확장 프로그램',
+          brandName: 'Troller Breaker',
+          navFeatures: '핵심 기능',
+          navInstall: '설치 가이드',
+          navFaq: '자주 묻는 질문',
+          navPrivacy: '개인정보처리방침',
+          navCta: '확장 프로그램 받기',
+          metaType: 'Chrome 확장 프로그램',
+          metaLicense: 'MIT 오픈소스',
+          heroTitle: '댓글 공간,\n제대로 소통하는 사람들에게.',
+          heroLead:
+            'Troller Breaker는 Weibo, X (Twitter), Jike, Threads 댓글창의 악의적 트집, 비아냥, 인신공격을 자동으로 삭제하거나 숨기고, 이성적 반박과 건설적 의견은 그대로 지키는 오픈소스 Chrome 확장 프로그램입니다.',
+          heroPrimaryCta: 'Chrome에 추가',
+          heroPrivacyLink: '개인정보처리방침',
+          heroSourceLink: '소스 코드',
+          stat1Label: '무료 한도 (키 1개)',
+          stat1Value: '20,000회 / 일',
+          stat2Label: '데이터 구조',
+          stat2Value: 'BYOK 직접 연결 · 중계 서버 없음',
+          stat3Label: '지원 플랫폼',
+          stat3Value: 'Weibo · X · Jike · Threads',
+          demoTitle: '실시간 판정 예시 (클릭하여 전환)',
+          sampleTab0: 'Weibo · 조롱·비아냥',
+          sampleTab1: 'X · 공격적 반문',
+          sampleTab2: 'Threads · 조롱·트집',
+          sampleTab3: 'Jike · 이성적 다른 의견',
+          metricProb: '비우호적 확률',
+          metricHostility: '적대감 등급',
+          metricAction: '실행 동작',
+          capTitle: '필요한 정리만 정확하게, 정상 토론은 방해하지 않게',
+          capDesc: '플랫폼별 독립 스위치와 모드를 제공하며, 모든 민감한 자격 증명은 사용자의 로컬 브라우저에만 보관됩니다.',
+          bento1Title: '플랫폼별 독립 정책 제어',
+          bento1Desc:
+            '각 플랫폼을 「자동 정리」 또는 「표시 전용(표시만 하고 자동 실행 안 함)」으로 개별 설정할 수 있으며, 로그인한 본인 계정은 자동으로 화이트리스트에 등록됩니다.',
+          tblPlatform: '플랫폼',
+          tblAction: '자동 처리 동작',
+          tblMode: '정책 제어',
+          pWeibo: 'Weibo',
+          pWeiboAct: '공식 인터페이스로 댓글 자동 삭제',
+          pWeiboMode: '개별 스위치 · 자동 정리 / 표시 전용',
+          pXAct: '네이티브 Hide reply로 답글 숨기기',
+          pXMode: '개별 스위치 · 자동 정리 / 표시 전용',
+          pJike: 'Jike',
+          pJikeAct: '댓글 접기 및 알림 끄기',
+          pJikeMode: '개별 스위치 · 자동 정리 / 표시 전용',
+          pThreadsAct: '네이티브 Hide for everyone으로 모든 사용자에게 숨기기',
+          pThreadsMode: '개별 스위치 · 자동 정리 / 표시 전용',
+          bento2Title: '5개 차원 정밀 판별',
+          bento2Desc: '단순 키워드 차단이 아니라 원글 문맥을 함께 파악해 정상적 문제 제기와 악의적 감정 쓰레기를 구분합니다:',
+          dim1T: '트집 잡기 / 꼬투리',
+          dim1D: '사소한 부분에 매달리는 억지 시비',
+          dim2T: '악의적 반문 / 비꼬기',
+          dim2D: '의도 의심 및 공격적인 반문',
+          dim3T: '도발 / 분쟁 유도',
+          dim3D: '고의적 자극 및 갈등 조장',
+          dim4T: '욕설 / 인신공격 · 조롱',
+          dim4D: '직접적 모욕과 냉소적 비아냥',
+          bento3Title: '다양한 판정 모델 지원',
+          bento3Desc:
+            '엄격한 BYOK 방식으로 브라우저가 선택한 제공자에 직접 연결하며, 사용자 지정 Base URL과 프록시 게이트웨이도 지원합니다.',
+          provRec: '권장',
+          prov1Desc:
+            'Decision 2를 우선 호출하고 한도 소진 시 Decision 1로 자동 전환 — 무료 등급 키당 하루 총 2만 회 검사 가능.',
+          prov2Desc: 'OpenAI Decisions API 네이티브 호환 및 사용자 지정 Base URL·릴레이 지원.',
+          prov3Desc:
+            'TypeSafe System One 판정 모델(입력 토큰만 과금 $0.042/100만 토큰, 출력 무료) — 댓글 1만 건당 약 $0.35–$0.45.',
+          bento4Title: '개발자 서버 제로 & 오탐 방지 안전장치',
+          bento4Desc: '모든 API Key, 화이트리스트, 처리 기록은 로컬 Chrome 저장소에만 보관되며 어떠한 개발자 중계 서버도 거치지 않습니다.',
+          g1T: '주의 계정 목록',
+          g1D: '악의적 댓글이 3회를 초과한 반복 계정을 자동 집계하며 원클릭 화이트리스트 추가 및 CSV 내보내기를 지원합니다.',
+          g2T: '우호적 댓글 이중 확인',
+          g2D: '일괄 처리에 저적대감 우호적 댓글이 포함되면 오삭제를 막기 위해 2차 확인 창을 띄웁니다.',
+          instTitle: '1분 만에 설치하고 바로 시작',
+          instDesc: 'Chrome 웹 스토어에서 바로 설치하거나 GitHub Releases의 오픈소스 ZIP을 다운로드해 오프라인으로 불러올 수 있습니다.',
+          tabUnpacked: 'GitHub Releases 오프라인 설치',
+          tabCws: 'Chrome 웹 스토어 설치 (권장)',
+          unpackedTitle: '비공식 스토어 방식: 4단계로 오픈소스 로드',
+          unpackedSub: '개발 환경 없이 압축 해제만으로 Chrome / Edge / Arc에서 사용할 수 있습니다.',
+          unpackedCta: 'GitHub Releases에서 ZIP 다운로드',
+          uStep1T: 'ZIP 다운로드 및 압축 해제',
+          uStep1D: 'Releases에서 troller-breaker-chrome-ext.zip을 받아 이동하지 않을 고정 폴더에 압축을 풉니다.',
+          uStep2T: '확장 프로그램 관리 페이지 열기',
+          uStep2D: 'Chrome 주소창에 chrome://extensions를 입력하고 오른쪽 상단의 「개발자 모드」를 켭니다.',
+          uStep3T: '압축 해제된 확장 프로그램 로드',
+          uStep3D: '왼쪽 상단의 「압축 해제된 확장 프로그램 로드」를 눌러 manifest.json이 있는 폴더를 선택합니다.',
+          uStep4T: 'API Key 입력',
+          uStep4D: '자동으로 열리는 온보딩 화면에 무료 Google AI Studio 키를 붙여넣고 플랫폼을 선택하면 끝납니다.',
+          cwsTitle: '원클릭 설치 및 초기 설정 완료',
+          cwsSub: 'Chrome 웹 스토어에서 바로 설치하고 Google 계정으로 무료 Gemini Decision API Key를 발급받으세요.',
+          cwsInstallCta: 'Chrome에 추가',
+          cwsKeyCta: '무료 Gemini API Key 받기',
+          cStep1T: '보호할 플랫폼과 모드 선택',
+          cStep1D: 'Weibo, X, Jike, Threads를 선택하세요. 먼저 「표시 전용」으로 1~2회 결과를 살펴본 뒤 「자동 정리」로 전환하는 것을 권장합니다.',
+          cStep2T: 'BYOK 판정 모델 구성',
+          cStep2D: 'Gemini API Key를 넣으면 Decision 2 → Decision 1 자동 전환(무료 하루 2만 회)을 바로 사용할 수 있으며, OpenAI·Jev·사용자 프록시도 지원합니다.',
+          cStep3T: '브라우저 로그인 상태 유지',
+          cStep3D: '같은 Chrome 브라우저에서 각 플랫폼에 로그인해 두면 설정한 주기에 따라 백그라운드에서 조용히 새 댓글을 확인합니다.',
+          faqTitle: '자주 묻는 질문',
+          faq1Q: '정상적인 반대 의견이나 이성적 비판을 실수로 삭제하지 않나요?',
+          faq1A:
+            '일괄 차단하지 않습니다. 모델이 원글 문맥과 함께 적대감과 어조를 평가하므로 이성적 반박과 선의의 조언은 유지됩니다. 먼저 「표시 전용」으로 확인하거나 임계값 조정 및 화이트리스트 등록도 언제든 가능합니다.',
+          faq2Q: '내 API Key와 계정 쿠키는 안전한가요?',
+          faq2A:
+            '개발자 서버를 거치지 않습니다. API Key는 chrome.storage.local에만 저장되며 검사 시 브라우저가 선택한 AI API에 직접 요청합니다. 플랫폼 세션 쿠키는 제3자 도메인으로 절대 전송되지 않습니다.',
+          faq3Q: 'AI 호출에 비용이 드나요?',
+          faq3A:
+            '기본 권장 모델인 Google Gemini Decision의 무료 등급은 키당 하루 Decision 2 1만 회 + Decision 1 1만 회를 제공하며, 자동 전환을 통해 무료로 하루 2만 건의 댓글 검사가 가능합니다.',
+          faq4Q: '왜 X, Jike, Threads는 직접 삭제하지 않고 숨기거나 접나요?',
+          faq4A:
+            '플랫폼마다 작성자에게 제공하는 관리 권한이 다르기 때문입니다. Weibo는 댓글 삭제, X는 Hide reply, Jike는 접기 및 알림 끄기, Threads는 Hide for everyone을 제공하며 각 플랫폼의 네이티브 인터페이스를 호출합니다.',
+          faq5Q: '여러 기기나 여러 브라우저에서 동시에 사용할 수 있나요?',
+          faq5A:
+            '한 기기의 단일 브라우저에서만 활성화하는 것을 권장합니다. 대기열과 처리 기록은 로컬에만 저장되고 기기 간 동기화되지 않으므로 여러 곳에서 동시 실행하면 작업 충돌과 중복 API 호출이 발생할 수 있습니다.',
+          footerBrand: 'Troller Breaker',
+          footerAuthor: '제작자 @评论尸',
+          footerPrivacy: '개인정보처리방침',
+        },
       };
 
       const SAMPLES = [
@@ -1691,6 +2168,19 @@
             action: '自动删评',
             tone: 'danger',
           },
+          'zh-TW': {
+            author: '[微博] @懂王觀察局',
+            domain: 'weibo.com',
+            text: '就這水準也好意思發長文科普？連基礎概念都沒搞明白就在這誤人子弟，笑死人了。',
+            context: '原帖：分享一份自己整理的前端效能最佳化排查筆記，希望對大家日常專案有幫助。',
+            verdict: '判定：不友善 · 觸發自動刪評',
+            category: '諷刺 / 嘲笑挖苦',
+            prob: '94%',
+            pct: 94,
+            hostility: '2.6 / 3.0',
+            action: '自動刪評',
+            tone: 'danger',
+          },
           en: {
             author: '[Weibo] @troll_account_b',
             domain: 'weibo.com',
@@ -1702,6 +2192,45 @@
             pct: 94,
             hostility: '2.6 / 3.0',
             action: 'Delete',
+            tone: 'danger',
+          },
+          vi: {
+            author: '[Weibo] @troll_account_b',
+            domain: 'weibo.com',
+            text: 'Trình độ thế này mà cũng dám viết bài hướng dẫn dài? Khái niệm cơ bản còn chưa nắm rõ mà bày đặt dạy đời, buồn cười thật.',
+            context: 'Bài gốc: Chia sẻ ghi chú tối ưu hiệu năng frontend tự tổng hợp, hy vọng giúp ích cho dự án hằng ngày.',
+            verdict: 'Thiếu thiện chí · Tự động xóa bình luận',
+            category: 'Châm biếm / Chế giễu',
+            prob: '94%',
+            pct: 94,
+            hostility: '2.6 / 3.0',
+            action: 'Tự động xóa',
+            tone: 'danger',
+          },
+          ja: {
+            author: '[Weibo] @troll_account_b',
+            domain: 'weibo.com',
+            text: 'この程度のレベルでよく解説記事なんて書けたな。基礎も分かってないのに人を誤導するなよ、笑える。',
+            context: '元の投稿：フロントエンドのパフォーマンス改善メモをまとめました。日々の開発の参考になれば幸いです。',
+            verdict: '判定：不友善 · 自動削除を実行',
+            category: '皮肉 / 嘲笑',
+            prob: '94%',
+            pct: 94,
+            hostility: '2.6 / 3.0',
+            action: '自動削除',
+            tone: 'danger',
+          },
+          ko: {
+            author: '[Weibo] @troll_account_b',
+            domain: 'weibo.com',
+            text: '이 수준으로 긴 설명 글을 올릴 배짱이 대단하네요. 기본 개념도 모르면서 남 가르치려 드니 웃기네.',
+            context: '원글: 직접 정리한 프론트엔드 성능 최적화 점검 노트를 공유합니다. 실무에 도움이 되길 바랍니다.',
+            verdict: '판정: 비우호적 · 자동 삭제 실행',
+            category: '조롱 / 비아냥',
+            prob: '94%',
+            pct: 94,
+            hostility: '2.6 / 3.0',
+            action: '자동 삭제',
             tone: 'danger',
           },
         },
@@ -1719,6 +2248,19 @@
             action: 'Hide reply',
             tone: 'danger',
           },
+          'zh-TW': {
+            author: '[X] @snarky_dev_99',
+            domain: 'x.com',
+            text: '自己網站卡得像 2005 年，還有臉出來寫效能最佳化長文？真測過還是純蹭流量？',
+            context: '原帖：剛發布了一份 React 單頁應用首屏載入最佳化清單。',
+            verdict: '判定：不友善 · 觸發原生隱藏',
+            category: '惡意反問 / 陰陽怪氣',
+            prob: '91%',
+            pct: 91,
+            hostility: '2.4 / 3.0',
+            action: 'Hide reply',
+            tone: 'danger',
+          },
           en: {
             author: '[X] @snarky_dev_99',
             domain: 'x.com',
@@ -1726,6 +2268,45 @@
             context: 'Post: Just published our 2026 frontend performance checklist for React SPAs.',
             verdict: 'Unfriendly · Native Hide Reply',
             category: 'Hostile Rhetoric',
+            prob: '91%',
+            pct: 91,
+            hostility: '2.4 / 3.0',
+            action: 'Hide reply',
+            tone: 'danger',
+          },
+          vi: {
+            author: '[X] @snarky_dev_99',
+            domain: 'x.com',
+            text: 'Trang web của chính mình lag như năm 2005 mà vẫn lên viết chuỗi bài tối ưu hiệu năng? Đã đo thật chưa hay chỉ câu tương tác?',
+            context: 'Bài gốc: Vừa xuất bản danh sách kiểm tra tối ưu tải trang đầu cho ứng dụng React SPA.',
+            verdict: 'Thiếu thiện chí · Ẩn phản hồi gốc',
+            category: 'Hỏi vặn ác ý / Mỉa mai ngầm',
+            prob: '91%',
+            pct: 91,
+            hostility: '2.4 / 3.0',
+            action: 'Hide reply',
+            tone: 'danger',
+          },
+          ja: {
+            author: '[X] @snarky_dev_99',
+            domain: 'x.com',
+            text: '自分のサイトが 2005 年みたいに重いのに、よくパフォーマンス改善スレなんて書けるな。本当に計測したのか？インプレ稼ぎ？',
+            context: '元の投稿：React SPA 向けの初期表示高速化チェックリストを公開しました。',
+            verdict: '判定：不友善 · 返信を自動非表示',
+            category: '悪意ある反問 / 嫌味',
+            prob: '91%',
+            pct: 91,
+            hostility: '2.4 / 3.0',
+            action: 'Hide reply',
+            tone: 'danger',
+          },
+          ko: {
+            author: '[X] @snarky_dev_99',
+            domain: 'x.com',
+            text: '본인 사이트는 2005년처럼 느리면서 성능 최적화 스레드를 쓰네? 진짜 측정해 본 건 맞음, 아니면 조회수 팔이?',
+            context: '원글: React SPA 초기 로딩 최적화 체크리스트를 방금 공개했습니다.',
+            verdict: '판정: 비우호적 · 네이티브 답글 숨기기',
+            category: '악의적 반문 / 비꼬기',
             prob: '91%',
             pct: 91,
             hostility: '2.4 / 3.0',
@@ -1747,6 +2328,19 @@
             action: '对所有人隐藏',
             tone: 'danger',
           },
+          'zh-TW': {
+            author: '[Threads] @cynical_threader',
+            domain: 'threads.com',
+            text: '這種水準也好意思發覆盤？全篇廢話連篇，純純蹭流量的吧，看著真尷尬。',
+            context: '原帖：獨立開發三個月覆盤：從 0 到前 500 位付費用戶踩過的坑。',
+            verdict: '判定：不友善 · 觸發對所有人隱藏',
+            category: '諷刺 / 嘲笑挖苦',
+            prob: '89%',
+            pct: 89,
+            hostility: '2.3 / 3.0',
+            action: '對所有人隱藏',
+            tone: 'danger',
+          },
           en: {
             author: '[Threads] @cynical_threader',
             domain: 'threads.com',
@@ -1758,6 +2352,45 @@
             pct: 89,
             hostility: '2.3 / 3.0',
             action: 'Hide for everyone',
+            tone: 'danger',
+          },
+          vi: {
+            author: '[Threads] @cynical_threader',
+            domain: 'threads.com',
+            text: 'Chất lượng thế này mà cũng gọi là bài tổng kết à? Toàn lời sáo rỗng câu tương tác, đọc thấy ngại giùm.',
+            context: 'Bài gốc: Tổng kết 3 tháng làm sản phẩm độc lập: những bài học từ 0 đến 500 người dùng trả phí đầu tiên.',
+            verdict: 'Thiếu thiện chí · Ẩn với mọi người',
+            category: 'Châm biếm / Chế giễu',
+            prob: '89%',
+            pct: 89,
+            hostility: '2.3 / 3.0',
+            action: 'Ẩn với mọi người',
+            tone: 'danger',
+          },
+          ja: {
+            author: '[Threads] @cynical_threader',
+            domain: 'threads.com',
+            text: 'このレベルで振り返り記事とかよく出せるな。中身スカスカで完全にバズ狙い、読んでて恥ずかしい。',
+            context: '元の投稿：個人開発 3 か月の振り返り：0 人から最初の有料ユーザー 500 人までに踏んだ落とし穴。',
+            verdict: '判定：不友善 · 全員から非表示を実行',
+            category: '皮肉 / 嘲笑',
+            prob: '89%',
+            pct: 89,
+            hostility: '2.3 / 3.0',
+            action: '全員から非表示',
+            tone: 'danger',
+          },
+          ko: {
+            author: '[Threads] @cynical_threader',
+            domain: 'threads.com',
+            text: '이 정도 내용으로 회고록이라고 올리다니 웃기네요. 전부 빈말뿐인 어그로 글 같아서 보기 민망함.',
+            context: '원글: 1인 개발 3개월 회고: 0명에서 첫 유료 사용자 500명까지 겪은 시행착오.',
+            verdict: '판정: 비우호적 · 모든 사용자에게 숨김',
+            category: '조롱 / 비아냥',
+            prob: '89%',
+            pct: 89,
+            hostility: '2.3 / 3.0',
+            action: '모든 사용자에게 숨기기',
             tone: 'danger',
           },
         },
@@ -1775,6 +2408,19 @@
             action: '保留评论',
             tone: 'ok',
           },
+          'zh-TW': {
+            author: '[即刻] @理性讀者D',
+            domain: 'web.okjike.com',
+            text: '不太認同第 3 點結論——樣本裡行動端占比偏高，可能拉偏了基準測試，建議補一組對照組資料。',
+            context: '原帖：獨立開發三個月覆盤：從 0 到前 100 位付費用戶踩過的 4 個坑。',
+            verdict: '判定：友善討論 · 自動保留',
+            category: '建設性不同觀點',
+            prob: '6%',
+            pct: 6,
+            hostility: '0.1 / 3.0',
+            action: '保留評論',
+            tone: 'ok',
+          },
           en: {
             author: '[Jike] @thoughtful_dev_d',
             domain: 'web.okjike.com',
@@ -1788,26 +2434,101 @@
             action: 'Kept',
             tone: 'ok',
           },
+          vi: {
+            author: '[Jike] @thoughtful_dev_d',
+            domain: 'web.okjike.com',
+            text: 'Mình chưa đồng ý lắm với kết luận số 3 — tỷ lệ mẫu trên di động khá cao có thể làm lệch kết quả benchmark, nên bổ sung thêm nhóm đối chứng.',
+            context: 'Bài gốc: Tổng kết 3 tháng phát triển độc lập: 4 bài học từ 0 đến 100 người dùng trả phí đầu tiên.',
+            verdict: 'Thảo luận thân thiện · Tự động giữ lại',
+            category: 'Quan điểm khác biệt mang tính xây dựng',
+            prob: '6%',
+            pct: 6,
+            hostility: '0.1 / 3.0',
+            action: 'Giữ lại',
+            tone: 'ok',
+          },
+          ja: {
+            author: '[Jike] @thoughtful_dev_d',
+            domain: 'web.okjike.com',
+            text: '3 点目の結論には少し異論があります。モバイル比率が高いサンプルのためベンチマークが偏っている可能性があり、対照群を追加するとより説得力が出ると思います。',
+            context: '元の投稿：個人開発 3 か月の振り返り：0 人から最初の有料ユーザー 100 人までに学んだ 4 つのこと。',
+            verdict: '判定：友好的な議論 · 自動保持',
+            category: '建設的な異なる視点',
+            prob: '6%',
+            pct: 6,
+            hostility: '0.1 / 3.0',
+            action: 'コメントを保持',
+            tone: 'ok',
+          },
+          ko: {
+            author: '[Jike] @thoughtful_dev_d',
+            domain: 'web.okjike.com',
+            text: '3번 결론에는 조금 다른 생각입니다. 표본에서 모바일 비중이 높아 벤치마크가 치우쳤을 수 있으니 대조군 데이터를 추가하면 더 탄탄해질 것 같습니다.',
+            context: '원글: 1인 개발 3개월 회고: 0명에서 첫 유료 사용자 100명까지의 4가지 교훈.',
+            verdict: '판정: 우호적 토론 · 자동 유지',
+            category: '건설적인 다른 관점',
+            prob: '6%',
+            pct: 6,
+            hostility: '0.1 / 3.0',
+            action: '댓글 유지',
+            tone: 'ok',
+          },
         },
       ];
+
+      const SITE_LANGS = ['zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'];
+      const SITE_HTML_LANG = {
+        zh: 'zh-CN',
+        'zh-TW': 'zh-TW',
+        en: 'en',
+        vi: 'vi',
+        ja: 'ja',
+        ko: 'ko',
+      };
+      const SITE_BTN_IDS = {
+        zh: 'lang-zh',
+        'zh-TW': 'lang-zh-tw',
+        en: 'lang-en',
+        vi: 'lang-vi',
+        ja: 'lang-ja',
+        ko: 'lang-ko',
+      };
 
       let currentLang = 'zh';
       let activeSample = 0;
 
+      function normalizeSiteLang(raw) {
+        const lower = String(raw || '').trim().toLowerCase().replace(/_/g, '-');
+        if (lower === 'en' || lower.startsWith('en-')) return 'en';
+        if (lower === 'vi' || lower.startsWith('vi-')) return 'vi';
+        if (lower === 'ja' || lower.startsWith('ja-')) return 'ja';
+        if (lower === 'ko' || lower.startsWith('ko-')) return 'ko';
+        if (
+          lower === 'zh-tw' ||
+          lower === 'zh-hk' ||
+          lower === 'zh-mo' ||
+          lower === 'zh-hant' ||
+          lower.startsWith('zh-hant-')
+        ) {
+          return 'zh-TW';
+        }
+        if (lower === 'zh' || lower.startsWith('zh-')) return 'zh';
+        return null;
+      }
+
       function detectInitialLang() {
         const params = new URLSearchParams(window.location.search);
-        const q = params.get('lang');
-        if (q === 'en' || q === 'zh') return q;
+        const q = normalizeSiteLang(params.get('lang'));
+        if (q) return q;
         try {
-          const saved = localStorage.getItem('tb_site_lang');
-          if (saved === 'en' || saved === 'zh') return saved;
+          const saved = normalizeSiteLang(localStorage.getItem('tb_site_lang'));
+          if (saved) return saved;
         } catch {}
-        const nav = (navigator.language || '').toLowerCase();
-        return nav.startsWith('zh') ? 'zh' : 'en';
+        return normalizeSiteLang(navigator.language || '') || 'en';
       }
 
       function renderSample() {
-        const s = SAMPLES[activeSample][currentLang];
+        const s = SAMPLES[activeSample][currentLang] || SAMPLES[activeSample].zh;
         document.getElementById('demo-author').textContent = s.author;
         document.getElementById('demo-platform-tag').textContent = s.domain;
         document.getElementById('demo-text').textContent = s.text;
@@ -1833,9 +2554,9 @@
       }
 
       function applyLang(lang) {
-        currentLang = lang === 'en' ? 'en' : 'zh';
-        const dict = COPY[currentLang];
-        document.documentElement.lang = currentLang === 'en' ? 'en' : 'zh-CN';
+        currentLang = SITE_LANGS.includes(lang) ? lang : 'en';
+        const dict = COPY[currentLang] || COPY.en;
+        document.documentElement.lang = SITE_HTML_LANG[currentLang] || 'en';
         document.title = dict.pageTitle;
 
         document.querySelectorAll('[data-i18n]').forEach((el) => {
@@ -1848,8 +2569,10 @@
           }
         });
 
-        document.getElementById('lang-zh').setAttribute('aria-pressed', String(currentLang === 'zh'));
-        document.getElementById('lang-en').setAttribute('aria-pressed', String(currentLang === 'en'));
+        SITE_LANGS.forEach((code) => {
+          const btn = document.getElementById(SITE_BTN_IDS[code]);
+          if (btn) btn.setAttribute('aria-pressed', String(currentLang === code));
+        });
 
         try {
           localStorage.setItem('tb_site_lang', currentLang);
@@ -1858,8 +2581,10 @@
         renderSample();
       }
 
-      document.getElementById('lang-zh').addEventListener('click', () => applyLang('zh'));
-      document.getElementById('lang-en').addEventListener('click', () => applyLang('en'));
+      SITE_LANGS.forEach((code) => {
+        const btn = document.getElementById(SITE_BTN_IDS[code]);
+        if (btn) btn.addEventListener('click', () => applyLang(code));
+      });
 
       document.querySelectorAll('.demo-tab').forEach((btn) => {
         btn.addEventListener('click', () => {

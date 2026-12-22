@@ -5,7 +5,7 @@ import { buildExtensionFiles } from './extensionBuilder';
 import { CWS_LAUNCH_KIT } from './cwsLaunchKit';
 import { generateShieldIconPng } from './pngIcon';
 
-test('buildExtensionFiles produces a v1.1.1 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
+test('buildExtensionFiles produces a v1.1.2 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
   const files = buildExtensionFiles({
     unfriendlyThreshold: 0.78,
     minHostilityScore: 1.5,
@@ -39,11 +39,15 @@ test('buildExtensionFiles produces a v1.1.1 multi-provider i18n BYOK MV3 extensi
   });
 
   const paths = files.map((f) => f.path);
-  assert.equal(files.length, 13, 'Expected 13 source files in v1.1.1 extension');
+  assert.equal(files.length, 17, 'Expected 17 source files in v1.1.2 extension');
   for (const required of [
     'manifest.json',
     '_locales/zh_CN/messages.json',
+    '_locales/zh_TW/messages.json',
     '_locales/en/messages.json',
+    '_locales/vi/messages.json',
+    '_locales/ja/messages.json',
+    '_locales/ko/messages.json',
     'i18n.js',
     'background.js',
     'content.js',
@@ -79,7 +83,7 @@ test('buildExtensionFiles produces a v1.1.1 multi-provider i18n BYOK MV3 extensi
   const manifestEntry = files.find((f) => f.path === 'manifest.json')!;
   const manifest = JSON.parse(manifestEntry.content);
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.1.1');
+  assert.equal(manifest.version, '1.1.2');
   assert.equal(manifest.default_locale, 'zh_CN');
   assert.equal(manifest.background.type, undefined, 'Classic SW required for importScripts("i18n.js")');
   assert.equal(manifest.options_ui.open_in_tab, true);
@@ -119,7 +123,7 @@ test('buildExtensionFiles produces a v1.1.1 multi-provider i18n BYOK MV3 extensi
     'Missing optional_host_permissions for custom Base URLs',
   );
 
-  // Validate i18n.js runtime behavior, zh/en key parity, and level-1 pipe separators
+  // Validate i18n.js runtime behavior, 6-language key parity, and level-1 pipe separators
   const i18nFile = files.find((f) => f.path === 'i18n.js')!;
   const sandbox: Record<string, unknown> = {
     globalThis: {} as Record<string, unknown>,
@@ -128,40 +132,74 @@ test('buildExtensionFiles produces a v1.1.1 multi-provider i18n BYOK MV3 extensi
   sandbox.globalThis = sandbox;
   vm.runInNewContext(i18nFile.content, sandbox, { filename: 'i18n.js' });
   const cgI18n = sandbox.CG_I18N as {
-    MESSAGES: { zh: Record<string, string>; en: Record<string, string> };
-    resolveLocale: (pref?: string) => 'zh' | 'en';
+    MESSAGES: Record<'zh' | 'zh-TW' | 'en' | 'vi' | 'ja' | 'ko', Record<string, string>>;
+    resolveLocale: (pref?: string, browserLang?: string) => 'zh' | 'zh-TW' | 'en' | 'vi' | 'ja' | 'ko';
     t: (lang: string, key: string, vars?: Record<string, string | number>) => string;
   };
   assert.ok(cgI18n && cgI18n.MESSAGES);
   const zhKeys = Object.keys(cgI18n.MESSAGES.zh).sort();
-  const enKeys = Object.keys(cgI18n.MESSAGES.en).sort();
-  assert.deepEqual(zhKeys, enKeys, 'zh and en i18n dictionaries must have identical keys');
+  for (const lang of ['zh-TW', 'en', 'vi', 'ja', 'ko'] as const) {
+    assert.deepEqual(
+      zhKeys,
+      Object.keys(cgI18n.MESSAGES[lang]).sort(),
+      `zh and ${lang} i18n dictionaries must have identical keys`,
+    );
+  }
   assert.equal(cgI18n.resolveLocale('auto'), 'en');
+  assert.equal(cgI18n.resolveLocale('auto', 'zh-TW'), 'zh-TW');
+  assert.equal(cgI18n.resolveLocale('auto', 'zh-HK'), 'zh-TW');
+  assert.equal(cgI18n.resolveLocale('auto', 'zh-Hant'), 'zh-TW');
+  assert.equal(cgI18n.resolveLocale('auto', 'zh-CN'), 'zh');
+  assert.equal(cgI18n.resolveLocale('auto', 'vi-VN'), 'vi');
+  assert.equal(cgI18n.resolveLocale('auto', 'ja-JP'), 'ja');
+  assert.equal(cgI18n.resolveLocale('auto', 'ko-KR'), 'ko');
   assert.equal(cgI18n.resolveLocale('zh'), 'zh');
+  assert.equal(cgI18n.resolveLocale('zh-TW'), 'zh-TW');
   assert.equal(cgI18n.resolveLocale('en'), 'en');
+  assert.equal(cgI18n.resolveLocale('vi'), 'vi');
+  assert.equal(cgI18n.resolveLocale('ja'), 'ja');
+  assert.equal(cgI18n.resolveLocale('ko'), 'ko');
   assert.equal(cgI18n.MESSAGES.zh.appName, '喷子杀手');
+  assert.equal(cgI18n.MESSAGES['zh-TW'].appName, '噴子殺手');
   assert.equal(cgI18n.MESSAGES.en.appName, 'Troller Breaker');
+  assert.equal(cgI18n.MESSAGES.vi.appName, 'Troller Breaker');
+  assert.equal(cgI18n.MESSAGES.ja.appName, 'Troller Breaker');
+  assert.equal(cgI18n.MESSAGES.ko.appName, 'Troller Breaker');
   assert.ok(cgI18n.MESSAGES.zh.notifTitleDelete.includes('喷子杀手'));
+  assert.ok(cgI18n.MESSAGES['zh-TW'].notifTitleDelete.includes('噴子殺手'));
   assert.ok(cgI18n.MESSAGES.en.notifTitleDelete.includes('Troller Breaker'));
-  const zhLocale = JSON.parse(files.find((f) => f.path === '_locales/zh_CN/messages.json')!.content);
-  const enLocale = JSON.parse(files.find((f) => f.path === '_locales/en/messages.json')!.content);
-  assert.ok(zhLocale.extName.message.includes('喷子杀手'));
-  assert.ok(enLocale.extName.message.includes('Troller Breaker'));
+  assert.ok(cgI18n.MESSAGES.vi.notifTitleDelete.includes('Troller Breaker'));
+  assert.ok(cgI18n.MESSAGES.ja.notifTitleDelete.includes('Troller Breaker'));
+  assert.ok(cgI18n.MESSAGES.ko.notifTitleDelete.includes('Troller Breaker'));
+  const localeChecks = [
+    { path: '_locales/zh_CN/messages.json', brand: '喷子杀手', label: 'zh' },
+    { path: '_locales/zh_TW/messages.json', brand: '噴子殺手', label: 'zh-TW' },
+    { path: '_locales/en/messages.json', brand: 'Troller Breaker', label: 'en' },
+    { path: '_locales/vi/messages.json', brand: 'Troller Breaker', label: 'vi' },
+    { path: '_locales/ja/messages.json', brand: 'Troller Breaker', label: 'ja' },
+    { path: '_locales/ko/messages.json', brand: 'Troller Breaker', label: 'ko' },
+  ];
   // Chrome Web Store strict manifest length limits (name <= 75, description <= 132)
-  assert.ok(zhLocale.extName.message.length <= 75, 'zh extName exceeds 75 chars');
-  assert.ok(enLocale.extName.message.length <= 75, 'en extName exceeds 75 chars');
-  assert.ok(zhLocale.extDescription.message.length <= 132, 'zh extDescription exceeds 132 chars');
-  assert.ok(enLocale.extDescription.message.length <= 132, 'en extDescription exceeds 132 chars');
+  for (const lc of localeChecks) {
+    const parsedLocale = JSON.parse(files.find((f) => f.path === lc.path)!.content);
+    assert.ok(parsedLocale.extName.message.includes(lc.brand), `${lc.label} extName missing brand`);
+    assert.ok(parsedLocale.extName.message.length <= 75, `${lc.label} extName exceeds 75 chars`);
+    assert.ok(
+      parsedLocale.extDescription.message.length <= 132,
+      `${lc.label} extDescription exceeds 132 chars`,
+    );
+  }
   assert.equal(manifest.homepage_url, 'https://tb.1q43.blog');
   for (const file of files) {
     assert.equal(file.content.includes('清评卫士'), false, `${file.path} should not contain old Chinese brand name`);
     assert.equal(file.content.includes('Comment Guard'), false, `${file.path} should not contain old English brand name`);
   }
-  // Level-1 pipe separator in rowMetrics
-  assert.ok(cgI18n.MESSAGES.zh.rowMetrics.includes(' | '));
-  assert.ok(cgI18n.MESSAGES.en.rowMetrics.includes(' | '));
+  // Level-1 pipe separator in rowMetrics across all 6 languages
+  for (const lang of ['zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'] as const) {
+    assert.ok(cgI18n.MESSAGES[lang].rowMetrics.includes(' | '), `${lang} rowMetrics missing " | "`);
+  }
 
-  // Verify every data-i18n and data-i18n-placeholder attribute in HTML exists in BOTH zh & en
+  // Verify every data-i18n and data-i18n-placeholder attribute in HTML exists in all 6 languages
   for (const htmlPath of ['popup.html', 'options.html']) {
     const html = files.find((f) => f.path === htmlPath)!.content;
     const keys = [
@@ -169,8 +207,9 @@ test('buildExtensionFiles produces a v1.1.1 multi-provider i18n BYOK MV3 extensi
       ...[...html.matchAll(/data-i18n-placeholder="([^"]+)"/g)].map((m) => m[1]),
     ];
     for (const k of keys) {
-      assert.ok(k in cgI18n.MESSAGES.zh, `Missing zh i18n key "${k}" referenced in ${htmlPath}`);
-      assert.ok(k in cgI18n.MESSAGES.en, `Missing en i18n key "${k}" referenced in ${htmlPath}`);
+      for (const lang of ['zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'] as const) {
+        assert.ok(k in cgI18n.MESSAGES[lang], `Missing ${lang} i18n key "${k}" referenced in ${htmlPath}`);
+      }
     }
   }
 

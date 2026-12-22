@@ -6,7 +6,7 @@
   <title>Privacy Policy · 隐私政策 — 喷子杀手 / Troller Breaker</title>
   <meta
     name="description"
-    content="Privacy Policy for Troller Breaker (喷子杀手) Chrome Extension v1.1.1 — zero developer servers, strict local BYOK architecture."
+    content="Privacy Policy for Troller Breaker (喷子杀手) Chrome Extension v1.1.2 — zero developer servers, strict local BYOK architecture."
   />
   <link rel="icon" type="image/png" href="./icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -149,6 +149,7 @@
 
     .lang-jump {
       display: inline-flex;
+      flex-wrap: wrap;
       gap: 6px;
       padding: 3px;
       background: #f1f5f9;
@@ -269,11 +270,15 @@
         <nav class="lang-jump" aria-label="Language jump">
           <a href="#en">English</a>
           <a href="#zh">简体中文</a>
+          <a href="#zh-tw">繁體中文</a>
+          <a href="#vi">Tiếng Việt</a>
+          <a href="#ja">日本語</a>
+          <a href="#ko">한국어</a>
         </nav>
       </div>
 
       <div class="meta">
-        <div><strong>Version:</strong> v1.1.1</div>
+        <div><strong>Version:</strong> v1.1.2</div>
         <div><strong>Effective Date:</strong> 2026-12-16</div>
         <div><strong>Developer:</strong> @评论尸</div>
         <div><strong>Website:</strong> <a class="inline-link" href="./">Official Home</a> · <a class="inline-link" href="https://1q43.blog" rel="noopener noreferrer">1q43.blog</a></div>
@@ -363,10 +368,165 @@
           联系开发者 <strong>@评论尸</strong>。
         </p>
       </section>
+
+      <section id="zh-tw" lang="zh-TW">
+        <h2>隱私政策（繁體中文）</h2>
+
+        <h3>1. 零開發者伺服器原則</h3>
+        <p>
+          <strong>噴子殺手（Troller Breaker）</strong>是一款完全執行在使用者本地 Chrome 瀏覽器中的開源擴展程式。開發者<strong>不營運任何後端或中轉伺服器，不收集、不儲存、不追蹤、也不出售</strong>任何使用者個人資料、API Key、平台登入憑證或評論記錄。
+        </p>
+
+        <h3>2. 本地儲存的資料</h3>
+        <p>以下資料僅儲存在你的本地 Chrome 瀏覽器（<code>chrome.storage.local</code>）中：</p>
+        <ul>
+          <li>你自行填寫的 AI 模型 API Key、自訂 Base URL 與策略配置（不友善閾值、檢查頻率、平台開關與白名單）；</li>
+          <li>近期拉取並判定過的評論佇列與處理記錄（用於去重、人工覆核與「潛在噴子列表」統計）；</li>
+          <li>可選的本地除錯診斷日誌（預設關閉，匯出前自動脫敏，絕不包含 API Key、Cookie 或登入憑證）。</li>
+        </ul>
+        <p>你可以隨時在擴展內清空記錄或解除安裝本擴展，所有本地資料將立即徹底刪除。</p>
+
+        <h3>3. 第三方介面通訊說明（BYOK 本地直連）</h3>
+        <p>當你開啟自動檢測或手動點擊拉取/檢測時，擴展僅會直接向以下兩類目標發起網路請求：</p>
+        <ol>
+          <li>
+            <strong>社交平台官方介面</strong>（<code>weibo.com</code>、<code>x.com</code>、<code>web.okjike.com</code> / <code>api.ruguoapp.com</code>、<code>threads.com</code> / <code>threads.net</code>）：
+            複用你瀏覽器目前的登入工作階段讀取你收到的新評論，並在你授權的模式下執行微博刪評、X 隱藏回覆、即刻摺疊免打擾或 Threads 對所有人隱藏操作。工作階段憑證絕不會被傳送至任何第三方或開發者伺服器。
+          </li>
+          <li>
+            <strong>你自行選擇的 AI 判定服務商</strong>（預設推薦 Google Gemini Decision，優先 <code>gemini-decision-2</code> 並在限額滿後自動降級至 <code>gemini-decision-1</code>；同時支援 OpenAI Decisions API、TypeSafe Jev 或你自訂的 Base URL）：
+            僅傳送待判定的評論正文及原帖摘要以取得不友善打分，遵循你所選服務商各自的隱私條款。
+          </li>
+        </ol>
+
+        <h3>4. 聯絡方式</h3>
+        <p>
+          如對本隱私政策有任何疑問，請透過
+          <a class="inline-link" href="https://1q43.blog" rel="noopener noreferrer">https://1q43.blog</a> 或
+          <a class="inline-link" href="https://x.com/JeffreyCalm" rel="noopener noreferrer">https://x.com/JeffreyCalm</a>
+          聯絡開發者 <strong>@评论尸</strong>。
+        </p>
+      </section>
+
+      <section id="vi" lang="vi">
+        <h2>Chính sách quyền riêng tư (Tiếng Việt)</h2>
+
+        <h3>1. Không máy chủ nhà phát triển</h3>
+        <p>
+          <strong>Troller Breaker</strong> là tiện ích Chrome mã nguồn mở chạy hoàn toàn cục bộ trên trình duyệt của người dùng. Nhà phát triển <strong>không vận hành bất kỳ máy chủ hậu trường hay máy chủ trung chuyển nào</strong>, và <strong>không thu thập, lưu trữ, theo dõi hay bán</strong> bất kỳ dữ liệu cá nhân, API Key, Cookie đăng nhập nền tảng hay lịch sử bình luận nào.
+        </p>
+
+        <h3>2. Dữ liệu lưu cục bộ trên trình duyệt</h3>
+        <p>Mọi trạng thái tiện ích chỉ được lưu trên thiết bị của bạn thông qua <code>chrome.storage.local</code>:</p>
+        <ul>
+          <li>API Key của nhà cung cấp AI (BYOK), Base URL tùy chỉnh và cấu hình chính sách (ngưỡng thiếu thiện chí, tần suất kiểm tra, công tắc nền tảng và danh sách trắng).</li>
+          <li>Hàng đợi bình luận và nhật ký xử lý gần đây để chống trùng lặp, xem lại thủ công và thống kê tài khoản đáng chú ý.</li>
+          <li>Nhật ký gỡ lỗi cục bộ tùy chọn (mặc định tắt; tự động ẩn danh trước khi xuất để không bao giờ chứa API Key, Cookie hay mã đăng nhập).</li>
+        </ul>
+        <p>Bạn có thể xóa toàn bộ dữ liệu bất cứ lúc nào trong tiện ích hoặc bằng cách gỡ cài đặt tiện ích.</p>
+
+        <h3>3. Yêu cầu trực tiếp tới bên ngoài (BYOK)</h3>
+        <p>Khi bạn bật tự động kiểm tra hoặc bấm kiểm tra thủ công, trình duyệt chỉ gửi yêu cầu trực tiếp tới hai nhóm địa chỉ sau:</p>
+        <ol>
+          <li>
+            <strong>Giao diện chính thức của các nền tảng mạng xã hội</strong> (<code>weibo.com</code>, <code>x.com</code>, <code>web.okjike.com</code> / <code>api.ruguoapp.com</code>, <code>threads.com</code> / <code>threads.net</code>):
+            tận dụng phiên đăng nhập sẵn có trong trình duyệt để đọc bình luận mới và thực hiện thao tác bạn cho phép (xóa trên Weibo, ẩn phản hồi trên X, thu gọn &amp; tắt thông báo trên Jike, ẩn với mọi người trên Threads). Cookie phiên đăng nhập không bao giờ bị gửi tới bên thứ ba hay máy chủ nhà phát triển.
+          </li>
+          <li>
+            <strong>Nhà cung cấp AI Decision API bạn tự chọn</strong> (Google Gemini Decision — ưu tiên <code>gemini-decision-2</code> và tự động chuyển sang <code>gemini-decision-1</code> khi đầy hạn mức — OpenAI Decisions API, TypeSafe Jev hoặc Base URL tùy chỉnh của bạn):
+            chỉ gửi nội dung bình luận và đoạn trích bài gốc (tùy chọn) để chấm điểm theo chính sách quyền riêng tư của nhà cung cấp đó.
+          </li>
+        </ol>
+
+        <h3>4. Liên hệ</h3>
+        <p>
+          Nếu có bất kỳ câu hỏi nào về chính sách quyền riêng tư này, vui lòng liên hệ nhà phát triển <strong>@评论尸</strong> qua
+          <a class="inline-link" href="https://1q43.blog" rel="noopener noreferrer">https://1q43.blog</a> hoặc
+          <a class="inline-link" href="https://x.com/JeffreyCalm" rel="noopener noreferrer">https://x.com/JeffreyCalm</a>.
+        </p>
+      </section>
+
+      <section id="ja" lang="ja">
+        <h2>プライバシーポリシー（日本語）</h2>
+
+        <h3>1. 開発者サーバーゼロの原則</h3>
+        <p>
+          <strong>Troller Breaker</strong> は、ユーザーのローカル Chrome ブラウザ上で完結するオープンソース拡張機能です。開発者は<strong>バックエンドサーバーや中継サーバーを一切運用しておらず</strong>、ユーザーの個人情報、API Key、プラットフォームのログイン Cookie、コメント履歴を<strong>収集・保存・追跡・販売することは一切ありません</strong>。
+        </p>
+
+        <h3>2. ブラウザ内にローカル保存されるデータ</h3>
+        <p>以下のデータはお使いの端末の <code>chrome.storage.local</code> にのみ保存されます：</p>
+        <ul>
+          <li>ご自身で入力した AI プロバイダーの API Key（BYOK）、カスタム Base URL、ポリシー設定（しきい値、チェック間隔、プラットフォームのオン/オフ、ホワイトリスト）。</li>
+          <li>重複排除・手動確認・要注意アカウント集計のために一時保持される直近のコメントキューおよび処理ログ。</li>
+          <li>任意のローカル診断デバッグログ（初期状態ではオフ。エクスポート前に自動マスキングされ、API Key・Cookie・トークンは一切含まれません）。</li>
+        </ul>
+        <p>拡張機能内でのログ消去またはアンインストールにより、すべてのローカルデータは直ちに完全削除されます。</p>
+
+        <h3>3. 外部 API への直接通信（BYOK）</h3>
+        <p>自動チェックまたは手動チェックを実行すると、ブラウザは以下の 2 種類の通信先にのみ直接リクエストを送信します：</p>
+        <ol>
+          <li>
+            <strong>対応 SNS プラットフォームの公式エンドポイント</strong>（<code>weibo.com</code>、<code>x.com</code>、<code>web.okjike.com</code> / <code>api.ruguoapp.com</code>、<code>threads.com</code> / <code>threads.net</code>）：
+            ブラウザの既存ログインセッションを利用して新着返信を取得し、ユーザーが許可した操作（Weibo 削除、X 返信非表示、Jike 折りたたみ＆通知オフ、Threads 全員から非表示）を実行します。セッション Cookie が第三者や開発者ドメインに送信されることはありません。
+          </li>
+          <li>
+            <strong>ご自身で選択した AI 判定プロバイダー</strong>（Google Gemini Decision — <code>gemini-decision-2</code> を優先し上限時に <code>gemini-decision-1</code> へ自動切替 — OpenAI Decisions API、TypeSafe Jev、またはカスタム Base URL）：
+            不友善スコア算出のためにコメント本文と任意の元投稿抜粋のみを直接送信し、各プロバイダーのプライバシーポリシーに従います。
+          </li>
+        </ol>
+
+        <h3>4. お問い合わせ</h3>
+        <p>
+          本プライバシーポリシーに関するご質問は、
+          <a class="inline-link" href="https://1q43.blog" rel="noopener noreferrer">https://1q43.blog</a> または
+          <a class="inline-link" href="https://x.com/JeffreyCalm" rel="noopener noreferrer">https://x.com/JeffreyCalm</a>
+          より開発者 <strong>@评论尸</strong> までご連絡ください。
+        </p>
+      </section>
+
+      <section id="ko" lang="ko">
+        <h2>개인정보처리방침 (한국어)</h2>
+
+        <h3>1. 개발자 서버 제로 원칙</h3>
+        <p>
+          <strong>Troller Breaker</strong>는 사용자의 로컬 Chrome 브라우저에서만 동작하는 오픈소스 확장 프로그램입니다. 개발자는 <strong>어떠한 백엔드나 중계 서버도 운영하지 않으며</strong>, 사용자의 개인정보, API Key, 플랫폼 로그인 쿠키 또는 댓글 기록을 <strong>수집, 저장, 추적, 판매하지 않습니다</strong>.
+        </p>
+
+        <h3>2. 브라우저 로컬에 저장되는 데이터</h3>
+        <p>모든 확장 프로그램 상태는 사용자 기기의 <code>chrome.storage.local</code>에만 저장됩니다:</p>
+        <ul>
+          <li>사용자가 직접 입력한 AI 모델 API Key(BYOK), 사용자 지정 Base URL, 판정 기준(임계값, 확인 주기, 플랫폼 스위치, 화이트리스트).</li>
+          <li>중복 방지, 수동 검토 및 주의 계정 집계를 위해 보관되는 최근 댓글 대기열과 로컬 처리 기록.</li>
+          <li>선택적 로컬 디버그 진단 로그(기본 비활성화, 내보내기 전 자동 비식별화되어 API Key·쿠키·로그인 토큰이 절대 포함되지 않음).</li>
+        </ul>
+        <p>확장 프로그램 내에서 기록을 비우거나 확장 프로그램을 삭제하면 모든 로컬 데이터가 즉시 완전히 제거됩니다.</p>
+
+        <h3>3. 외부 인터페이스 직접 통신 안내 (BYOK)</h3>
+        <p>자동 감지 또는 수동 확인을 실행하면 브라우저는 다음 두 종류의 대상에만 직접 네트워크 요청을 보냅니다:</p>
+        <ol>
+          <li>
+            <strong>지원 소셜 플랫폼 공식 인터페이스</strong> (<code>weibo.com</code>, <code>x.com</code>, <code>web.okjike.com</code> / <code>api.ruguoapp.com</code>, <code>threads.com</code> / <code>threads.net</code>):
+            브라우저의 기존 로그인 세션을 사용해 새 댓글을 불러오고 사용자가 승인한 동작(Weibo 삭제, X 답글 숨기기, Jike 접기 및 알림 끄기, Threads 모든 사용자에게 숨기기)을 수행합니다. 세션 쿠키는 제3자나 개발자 서버로 절대 전송되지 않습니다.
+          </li>
+          <li>
+            <strong>사용자가 직접 선택한 AI 판정 제공자</strong> (Google Gemini Decision — <code>gemini-decision-2</code> 우선 호출 후 한도 소진 시 <code>gemini-decision-1</code> 자동 전환 — OpenAI Decisions API, TypeSafe Jev 또는 사용자 지정 Base URL):
+            비우호적 점수를 산출하기 위해 댓글 본문과 선택적 원글 요약만 직접 전송하며, 해당 제공자의 개인정보처리방침을 따릅니다.
+          </li>
+        </ol>
+
+        <h3>4. 문의처</h3>
+        <p>
+          본 개인정보처리방침에 대한 문의는
+          <a class="inline-link" href="https://1q43.blog" rel="noopener noreferrer">https://1q43.blog</a> 또는
+          <a class="inline-link" href="https://x.com/JeffreyCalm" rel="noopener noreferrer">https://x.com/JeffreyCalm</a>을 통해
+          개발자 <strong>@评论尸</strong>에게 연락해 주세요.
+        </p>
+      </section>
     </article>
 
     <footer>
-      <a href="./">Troller Breaker (喷子杀手) v1.1.1</a> · Built by @评论尸 · MIT License
+      <a href="./">Troller Breaker (喷子杀手) v1.1.2</a> · Built by @评论尸 · MIT License
     </footer>
   </main>
 </body>
