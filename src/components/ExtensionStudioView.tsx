@@ -1,8 +1,6 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { Check, Compass, Copy, Download, FolderOpen } from 'lucide-react';
 import { buildExtensionFiles } from '../lib/extensionBuilder';
-import { CwsLaunchKitPanel } from './CwsLaunchKitPanel';
-import { EXTENSION_ZIP_FILENAME } from '../lib/clientExtensionZip';
 import {
   PLATFORM_META,
   PLATFORM_ORDER,
@@ -10,10 +8,13 @@ import {
   type WeiboCommentItem,
 } from '../lib/types';
 
+const CwsLaunchKitPanel = lazy(() =>
+  import('./CwsLaunchKitPanel').then((m) => ({ default: m.CwsLaunchKitPanel })),
+);
+
 interface ExtensionStudioViewProps {
   policy: GuardPolicyConfig;
   comments: WeiboCommentItem[];
-  zipBlobUrl: string | null;
   isDownloading: boolean;
   downloadError: string | null;
   onDownloadZip: () => void | Promise<void>;
@@ -23,7 +24,6 @@ interface ExtensionStudioViewProps {
 export function ExtensionStudioView({
   policy,
   comments,
-  zipBlobUrl,
   isDownloading,
   downloadError,
   onDownloadZip,
@@ -87,28 +87,16 @@ export function ExtensionStudioView({
         </div>
 
         <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2.5 shrink-0">
-          {zipBlobUrl && !isDownloading ? (
-            <a
-              href={zipBlobUrl}
-              download={EXTENSION_ZIP_FILENAME}
-              data-testid="studio-download-btn"
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              打包下载 (.zip)
-            </a>
-          ) : (
-            <button
-              type="button"
-              data-testid="studio-download-btn"
-              onClick={onDownloadZip}
-              disabled={isDownloading}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              {isDownloading ? '正在生成压缩包…' : '打包下载 (.zip)'}
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="studio-download-btn"
+            onClick={onDownloadZip}
+            disabled={isDownloading}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4" aria-hidden="true" />
+            {isDownloading ? '正在生成压缩包…' : '打包下载 (.zip)'}
+          </button>
           <button
             type="button"
             data-testid="preview-onboarding-btn"
@@ -381,7 +369,19 @@ export function ExtensionStudioView({
       </div>
 
       {/* Chrome Web Store Public Listing Kit */}
-      <CwsLaunchKitPanel policy={policy} />
+      <Suspense
+        fallback={
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500 text-center"
+          >
+            正在加载 Chrome Web Store 发布套件…
+          </div>
+        }
+      >
+        <CwsLaunchKitPanel policy={policy} />
+      </Suspense>
     </div>
   );
 }

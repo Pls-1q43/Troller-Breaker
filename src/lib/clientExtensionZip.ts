@@ -10,7 +10,8 @@ import {
 } from './policy';
 import type { GuardPolicyConfig } from './types';
 
-export const EXTENSION_ZIP_FILENAME = 'troller-breaker-chrome-ext.zip';
+import { EXTENSION_ZIP_FILENAME } from './extensionConstants';
+export { EXTENSION_ZIP_FILENAME };
 
 export function parsePolicyPayload(raw: unknown): Partial<GuardPolicyConfig> | undefined {
   if (!raw) return undefined;

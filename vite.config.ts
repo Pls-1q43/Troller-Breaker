@@ -28,6 +28,24 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'jszip',
+                test: /[\\/]node_modules[\\/]jszip[\\/]/,
+              },
+              {
+                name: 'extension-i18n',
+                test: /[\\/]src[\\/]lib[\\/]extensionI18n\.ts$/,
+              },
+            ],
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
