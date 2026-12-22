@@ -444,11 +444,19 @@ function bootBackgroundSandbox(
     }>;
     cookiesHandler?: (query: { domain?: string; name?: string; url?: string }) => Array<{ name: string; value: string; domain?: string }>;
     tabsQueryHandler?: (query: { url?: string | string[] }) => Array<{ id: number; active?: boolean; discarded?: boolean; windowId?: number }>;
+    enableSessionStorage?: boolean;
+    enableNavigatorLocks?: boolean;
+    nowProvider?: () => number;
+    onLockEnter?: (name: string) => void;
+    onLockExit?: (name: string, durationMs: number) => void;
+    onFetchStart?: (url: string) => void;
+    onSleepStart?: (ms: number) => void;
   } = {},
 ) {
   const i18nJs = files.find((f) => f.path === 'i18n.js')!.content;
   const backgroundJs = files.find((f) => f.path === 'background.js')!.content;
   const store: Record<string, unknown> = {};
+  const sessionStore: Record<string, unknown> = {};
   let messageListener: MessageListener | null = null;
   let installedListener: ((details: { reason: string }) => unknown) | null = null;
   let alarmListener: ((alarm: { name: string }) => unknown) | null = null;
@@ -463,7 +471,7 @@ function bootBackgroundSandbox(
   let tabSendMessageCalls = 0;
   let fetchCalls = 0;
 
-  const chromeMock = {
+  const chromeMock: Record<string, unknown> = {
     i18n: { getUILanguage: () => 'en-US' },
     storage: {
       local: {
@@ -480,7 +488,38 @@ function bootBackgroundSandbox(
             store[k] = structuredClone(v);
           }
         },
+        remove: async (keys: string | string[]) => {
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) {
+            delete store[k];
+          }
+        },
       },
+      ...(opts.enableSessionStorage
+        ? {
+            session: {
+              get: async (keys: string | string[]) => {
+                const list = Array.isArray(keys) ? keys : [keys];
+                const out: Record<string, unknown> = {};
+                for (const k of list) {
+                  if (k in sessionStore) out[k] = structuredClone(sessionStore[k]);
+                }
+                return out;
+              },
+              set: async (patch: Record<string, unknown>) => {
+                for (const [k, v] of Object.entries(patch)) {
+                  sessionStore[k] = structuredClone(v);
+                }
+              },
+              remove: async (keys: string | string[]) => {
+                const list = Array.isArray(keys) ? keys : [keys];
+                for (const k of list) {
+                  delete sessionStore[k];
+                }
+              },
+            },
+          }
+        : {}),
     },
     cookies: {
       get: async (query: { url?: string; name?: string }) => {
@@ -567,12 +606,58 @@ function bootBackgroundSandbox(
     },
   };
 
+  const lockChains = new Map<string, Promise<unknown>>();
+  const navigatorMock = opts.enableNavigatorLocks
+    ? {
+        userAgent: 'MockChrome/130',
+        locks: {
+          request: <T>(name: string, callback: () => Promise<T> | T): Promise<T> => {
+            const prev = lockChains.get(name) || Promise.resolve();
+            const run = async () => {
+              const start = performance.now();
+              opts.onLockEnter?.(name);
+              try {
+                return await callback();
+              } finally {
+                opts.onLockExit?.(name, performance.now() - start);
+              }
+            };
+            const next = prev.then(run, run);
+            lockChains.set(
+              name,
+              next.then(
+                () => {},
+                () => {},
+              ),
+            );
+            return next;
+          },
+        },
+      }
+    : undefined;
+
+  const DateMock = opts.nowProvider
+    ? new Proxy(Date, {
+        get(target, prop, receiver) {
+          if (prop === 'now') return () => opts.nowProvider!();
+          return Reflect.get(target, prop, receiver);
+        },
+      })
+    : Date;
+
   const sandbox: Record<string, unknown> = {
     chrome: chromeMock,
+    ...(navigatorMock ? { navigator: navigatorMock } : {}),
+    Date: DateMock,
     URL,
     URLSearchParams,
     AbortController,
-    setTimeout,
+    setTimeout: (fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      if (typeof ms === 'number' && ms > 0) {
+        opts.onSleepStart?.(ms);
+      }
+      return setTimeout(fn, ms, ...args);
+    },
     clearTimeout,
     console,
     fetch: async (
@@ -580,6 +665,7 @@ function bootBackgroundSandbox(
       init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
     ) => {
       fetchCalls += 1;
+      opts.onFetchStart?.(url);
       if (opts.fetchHandler) return opts.fetchHandler(url, init);
       return { ok: false, status: 500, json: async () => ({}), text: async () => '' };
     },
@@ -613,6 +699,7 @@ function bootBackgroundSandbox(
   return {
     sendMessage,
     store,
+    sessionStore,
     sandbox,
     createdTabs,
     dnrRulesAdded,
@@ -3140,5 +3227,576 @@ test('timing benchmark: 15-comment poll and 20-comment multi-platform enforcemen
   assert.ok(
     enforceWallMs < enforceSequentialBaselineMs - 700,
     `20-comment multi-platform enforcement regression: ${enforceWallMs}ms vs sequential baseline ${enforceSequentialBaselineMs}ms`,
+  );
+});
+
+test('150-second slow poll with overlapping alarms and RUN_NOW keeps single active poll via heartbeat lease and runs one follow-up rerun', async () => {
+  const files = buildExtensionFiles();
+  let virtualNow = 1_700_000_000_000;
+  let activePlatformFetches = 0;
+  let maxConcurrentPlatformFetches = 0;
+  let totalPlatformFetches = 0;
+  let aiCalls = 0;
+  const leaseSnapshots: Array<{ ownerId: string; acquiredAt: number; heartbeatAt: number; expiresAt: number }> = [];
+
+  const comments = Array.from({ length: 15 }, (_, idx) => ({
+    idstr: `slow_poll_${idx + 1}`,
+    text_raw: `慢速轮询评论 #${idx + 1}`,
+    created_at: new Date(virtualNow - idx * 1000).toISOString(),
+    user: { idstr: `spu_${idx + 1}`, screen_name: `SlowUser_${idx + 1}` },
+    status: { idstr: 'sp_post', mblogid: 'MSlow', text_raw: '原博' },
+  }));
+
+  let triggerOverlapCheck: (() => Promise<void>) | null = null;
+  let alarm60Fired = false;
+  let alarm120Fired = false;
+  let runNowRes1: Record<string, unknown> | null = null;
+  let runNowRes2: Record<string, unknown> | null = null;
+
+  const { sendMessage, sessionStore, triggerAlarm } = bootBackgroundSandbox(files, {
+    enableSessionStorage: true,
+    enableNavigatorLocks: true,
+    nowProvider: () => virtualNow,
+    fetchHandler: async (url) => {
+      if (url.includes('weibo.com/ajax/message/cmt')) {
+        totalPlatformFetches += 1;
+        activePlatformFetches += 1;
+        if (activePlatformFetches > maxConcurrentPlatformFetches) {
+          maxConcurrentPlatformFetches = activePlatformFetches;
+        }
+        virtualNow += 5_000;
+        await new Promise((r) => setTimeout(r, 15));
+        activePlatformFetches -= 1;
+        return { ok: true, status: 200, json: async () => ({ ok: 1, data: { comments } }) };
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        aiCalls += 1;
+        // Advance 10s per AI call => 15 calls = 150s (> old 120s TTL)
+        virtualNow += 10_000;
+        await new Promise((r) => setTimeout(r, 10));
+        if (sessionStore.pollLease) {
+          leaseSnapshots.push(
+            structuredClone(
+              sessionStore.pollLease as {
+                ownerId: string;
+                acquiredAt: number;
+                heartbeatAt: number;
+                expiresAt: number;
+              },
+            ),
+          );
+        }
+        if (triggerOverlapCheck) {
+          await triggerOverlapCheck();
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.12, confidence: 0.9 },
+              unfriendly_category: { choice: 'friendly', confidence: 0.9, probabilities: { friendly: 0.9 } },
+              hostility_level: { score: 0, confidence: 0.9, probabilities: { '0': 0.9 } },
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      enabled: true,
+      apiKey: 'slow-poll-key',
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: 'slow-poll-key',
+          },
+          openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', apiKey: '' },
+          jev: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', apiKey: '' },
+        },
+      },
+      platforms: {
+        weibo: { enabled: true, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
+      },
+    },
+  });
+
+  const pollStartVirtual = virtualNow;
+  triggerOverlapCheck = async () => {
+    const elapsedVirtual = virtualNow - pollStartVirtual;
+    if (!alarm60Fired && elapsedVirtual >= 60_000) {
+      alarm60Fired = true;
+      await triggerAlarm('MULTI_PLATFORM_GUARD_POLL');
+      runNowRes1 = await sendMessage({ type: 'RUN_NOW' });
+    }
+    if (!alarm120Fired && elapsedVirtual >= 125_000) {
+      alarm120Fired = true;
+      await triggerAlarm('MULTI_PLATFORM_GUARD_POLL');
+      runNowRes2 = await sendMessage({ type: 'RUN_NOW' });
+    }
+  };
+
+  const firstPollRes = await sendMessage({ type: 'RUN_NOW' });
+  // Allow the single queued pendingRerun follow-up poll to complete
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.equal(firstPollRes.ok, true);
+  assert.equal(firstPollRes.scannedCount, 15);
+  assert.equal(alarm60Fired, true, '60s alarm overlap must have fired during 150s poll');
+  assert.equal(alarm120Fired, true, '120s+ alarm overlap must have fired during 150s poll');
+  assert.deepEqual(structuredClone(runNowRes1), {
+    ok: true,
+    skipped: true,
+    reason: 'busy',
+    pulledCount: 0,
+    newCount: 0,
+    platformErrors: {},
+  });
+  assert.deepEqual(structuredClone(runNowRes2), {
+    ok: true,
+    skipped: true,
+    reason: 'busy',
+    pulledCount: 0,
+    newCount: 0,
+    platformErrors: {},
+  });
+  assert.equal(
+    maxConcurrentPlatformFetches,
+    1,
+    'Only one poll may execute platform fetches at a time',
+  );
+  assert.equal(
+    totalPlatformFetches,
+    2,
+    'Expected initial poll + exactly one coalesced follow-up rerun from RUN_NOW',
+  );
+  assert.equal(aiCalls, 15, 'All 15 comments scanned once with zero duplicate AI calls');
+  assert.ok(leaseSnapshots.length >= 2, 'Expected heartbeat lease snapshots during scan');
+  assert.ok(
+    leaseSnapshots[leaseSnapshots.length - 1].heartbeatAt > leaseSnapshots[0].acquiredAt,
+    'Poll lease heartbeatAt must advance during slow poll',
+  );
+  assert.equal(sessionStore.pollLease, undefined, 'Poll lease must be released after completion');
+});
+
+test('concurrent pullAndMaybeScan, SCAN_SINGLE_COMMENT, ENFORCE_COMMENTS_BATCH, UPDATE_SETTINGS, ADD_WHITELIST_USER, and X_SELF_CAPTURED lose zero updates', async () => {
+  const files = buildExtensionFiles();
+  const nowIso = new Date().toISOString();
+  const aiCallsByText = new Map<string, number>();
+
+  const existingQueue = [
+    {
+      id: 'existing_scan_1',
+      platform: 'weibo',
+      authorName: 'ManualScanUser',
+      authorUid: 'msu_1',
+      text: '手动扫描恶意评论',
+      postExcerpt: '原博',
+      createdAt: nowIso,
+      status: 'pending',
+    },
+    {
+      id: 'existing_enforce_1',
+      platform: 'weibo',
+      authorName: 'EnforceUser1',
+      authorUid: 'eu_1',
+      text: '批量清理评论1',
+      postExcerpt: '原博',
+      createdAt: nowIso,
+      status: 'dry_run_flagged',
+    },
+    {
+      id: 'existing_enforce_2',
+      platform: 'weibo',
+      authorName: 'EnforceUser2',
+      authorUid: 'eu_2',
+      text: '批量清理评论2',
+      postExcerpt: '原博',
+      createdAt: nowIso,
+      status: 'dry_run_flagged',
+    },
+  ];
+
+  const pulledWeiboComments = [
+    {
+      idstr: 'pulled_1',
+      text_raw: '后台拉取评论1',
+      created_at: nowIso,
+      user: { idstr: 'pu_1', screen_name: 'PulledUser1' },
+      status: { idstr: 'p1', mblogid: 'MP1', text_raw: '原博' },
+    },
+    {
+      idstr: 'pulled_2',
+      text_raw: '后台拉取评论2',
+      created_at: nowIso,
+      user: { idstr: 'pu_2', screen_name: 'PulledUser2' },
+      status: { idstr: 'p2', mblogid: 'MP2', text_raw: '原博' },
+    },
+    {
+      idstr: 'pulled_3',
+      text_raw: '后台拉取评论3',
+      created_at: nowIso,
+      user: { idstr: 'pu_3', screen_name: 'PulledUser3' },
+      status: { idstr: 'p3', mblogid: 'MP3', text_raw: '原博' },
+    },
+  ];
+
+  const { sendMessage, store, sandbox } = bootBackgroundSandbox(files, {
+    enableSessionStorage: true,
+    enableNavigatorLocks: true,
+    fetchHandler: async (url, init) => {
+      if (url.includes('weibo.com/ajax/message/cmt')) {
+        await new Promise((r) => setTimeout(r, 40));
+        return { ok: true, status: 200, json: async () => ({ ok: 1, data: { comments: pulledWeiboComments } }) };
+      }
+      if (url.includes('weibo.com/ajax/statuses/destroyComment')) {
+        await new Promise((r) => setTimeout(r, 35));
+        return { ok: true, status: 200, json: async () => ({ ok: 1 }) };
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        const body = String(init?.body || '');
+        const match = body.match(/received_comment\\":\\"([^\\"]+)/);
+        const commentText = match ? match[1] : body.slice(0, 40);
+        aiCallsByText.set(commentText, (aiCallsByText.get(commentText) || 0) + 1);
+        await new Promise((r) => setTimeout(r, 30));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.91, confidence: 0.95 },
+              unfriendly_category: { choice: 'insult_abuse', confidence: 0.95, probabilities: { insult_abuse: 0.95 } },
+              hostility_level: { score: 3, confidence: 0.95, probabilities: { '3': 0.95 } },
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      enabled: true,
+      apiKey: 'concurrent-key',
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: 'concurrent-key',
+          },
+          openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', apiKey: '' },
+          jev: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', apiKey: '' },
+        },
+      },
+      platforms: {
+        weibo: { enabled: true, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
+      },
+    },
+  });
+
+  store.queue = structuredClone(existingQueue);
+  store.logs = [];
+  store.offenderHistory = [];
+  store.stats = { scanned: 0, deleted: 0, hidden: 0, collapsed: 0, flagged: 0, kept: 0 };
+
+  // Launch all concurrent handlers together
+  const [pollRes, singleRes, duplicateSingleRes, enforceRes, settingsRes, whitelistRes, xSelfRes] =
+    await Promise.all([
+      sendMessage({ type: 'RUN_NOW' }),
+      sendMessage({ type: 'SCAN_SINGLE_COMMENT', id: 'existing_scan_1', platform: 'weibo' }),
+      sendMessage({ type: 'SCAN_SINGLE_COMMENT', id: 'existing_scan_1', platform: 'weibo' }),
+      sendMessage({
+        type: 'ENFORCE_COMMENTS_BATCH',
+        items: [
+          { id: 'existing_enforce_1', platform: 'weibo' },
+          { id: 'existing_enforce_2', platform: 'weibo' },
+        ],
+      }),
+      sendMessage({
+        type: 'UPDATE_SETTINGS',
+        settings: {
+          unfriendlyThreshold: 0.83,
+          language: 'en',
+        },
+      }),
+      sendMessage({ type: 'ADD_WHITELIST_USER', identifier: '@VipFriend' }),
+      sendMessage({ type: 'X_SELF_CAPTURED', handle: 'MyXHandle' }),
+    ]);
+
+  assert.equal(pollRes.ok, true);
+  assert.equal(singleRes.ok, true);
+  assert.equal(duplicateSingleRes.ok, true);
+  assert.equal(
+    duplicateSingleRes.skipped,
+    true,
+    'Second concurrent SCAN_SINGLE_COMMENT on same in-flight item must be skipped via inFlightItemKeys',
+  );
+  assert.equal(enforceRes.ok, true);
+  assert.equal(enforceRes.deletedCount, 2);
+  assert.equal(settingsRes.ok, true);
+  assert.equal(whitelistRes.ok, true);
+  assert.equal(xSelfRes.ok, true);
+
+  // Verify zero duplicate AI calls per comment
+  for (const [text, count] of aiCallsByText.entries()) {
+    assert.equal(count, 1, `Comment "${text}" must be evaluated by AI exactly once, got ${count}`);
+  }
+
+  // Verify queue preserved all 6 items with accurate final statuses
+  const finalQueue = store.queue as Array<{ id: string; status: string }>;
+  const statusById = new Map(finalQueue.map((q) => [q.id, q.status]));
+  assert.equal(finalQueue.length, 6, 'All 3 existing + 3 pulled items must be present in queue');
+  assert.equal(statusById.get('existing_scan_1'), 'dry_run_flagged');
+  assert.equal(statusById.get('existing_enforce_1'), 'deleted');
+  assert.equal(statusById.get('existing_enforce_2'), 'deleted');
+  assert.equal(statusById.get('pulled_1'), 'dry_run_flagged');
+  assert.equal(statusById.get('pulled_2'), 'dry_run_flagged');
+  assert.equal(statusById.get('pulled_3'), 'dry_run_flagged');
+
+  // Verify stats preserved all increments (4 scanned + flagged, 2 deleted)
+  const finalStats = store.stats as { scanned: number; flagged: number; deleted: number };
+  assert.equal(finalStats.scanned, 4, 'Zero lost scanned stat increments');
+  assert.equal(finalStats.flagged, 4, 'Zero lost flagged stat increments');
+  assert.equal(finalStats.deleted, 2, 'Zero lost deleted stat increments');
+
+  // Verify logs and offenderHistory preserved all 6 actions
+  const finalLogs = store.logs as Array<{ id: string }>;
+  const finalHistory = store.offenderHistory as Array<{ id: string }>;
+  assert.equal(finalLogs.length, 6, 'All 6 log entries must be preserved');
+  assert.equal(finalHistory.length, 6, 'All 6 offenderHistory entries must be preserved');
+
+  // Verify settings, whitelist, and selfAccounts edits survived concurrent poll
+  const finalSettings = store.settings as {
+    unfriendlyThreshold: number;
+    language: string;
+    whitelistUsers: string[];
+  };
+  assert.equal(finalSettings.unfriendlyThreshold, 0.83);
+  assert.equal(finalSettings.language, 'en');
+  assert.ok(finalSettings.whitelistUsers.includes('VipFriend'));
+  assert.equal((store.selfAccounts as { x?: { name?: string } }).x?.name, 'MyXHandle');
+
+  // Verify inFlightItemKeys cleaned up completely in finally (subsequent scan on same item is not skipped)
+  const followUpScan = await sendMessage({
+    type: 'SCAN_SINGLE_COMMENT',
+    id: 'existing_scan_1',
+    platform: 'weibo',
+  });
+  assert.equal(followUpScan.ok, true);
+  assert.equal(followUpScan.skipped, undefined, 'inFlightItemKeys must be released in finally');
+});
+
+test('stale heartbeat lease (service worker termination) recovers automatically on next alarm in session and local fallback storage', async () => {
+  const files = buildExtensionFiles();
+  const nowIso = new Date().toISOString();
+
+  for (const useSession of [true, false]) {
+    let platformFetches = 0;
+    const { sendMessage, store, sessionStore, triggerAlarm } = bootBackgroundSandbox(files, {
+      enableSessionStorage: useSession,
+      enableNavigatorLocks: true,
+      fetchHandler: async (url) => {
+        if (url.includes('weibo.com/ajax/message/cmt')) {
+          platformFetches += 1;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: 1,
+              data: {
+                comments: [
+                  {
+                    idstr: `recovered_${useSession ? 'session' : 'local'}`,
+                    text_raw: '恢复后拉取评论',
+                    created_at: nowIso,
+                    user: { idstr: 'ru_1', screen_name: 'RecoveredUser' },
+                    status: { idstr: 'rp1', mblogid: 'MRec', text_raw: '原博' },
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+      },
+    });
+
+    await sendMessage({
+      type: 'UPDATE_SETTINGS',
+      settings: {
+        enabled: true,
+        platforms: {
+          weibo: { enabled: true, mode: 'spare' },
+          x: { enabled: false, mode: 'spare' },
+          jike: { enabled: false, mode: 'spare' },
+          threads: { enabled: false, mode: 'spare' },
+        },
+      },
+    });
+
+    // Seed a stale expired lease from a terminated service worker
+    const staleLease = {
+      ownerId: 'crashed_sw_owner',
+      acquiredAt: Date.now() - 120_000,
+      heartbeatAt: Date.now() - 90_000,
+      expiresAt: Date.now() - 1_000,
+      pendingRerun: false,
+      pendingRerunAutoScan: false,
+    };
+    if (useSession) {
+      sessionStore.pollLease = staleLease;
+    } else {
+      store.pollLease = staleLease;
+    }
+
+    await triggerAlarm('MULTI_PLATFORM_GUARD_POLL');
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(
+      platformFetches,
+      1,
+      `Next alarm must recover stale lease and execute poll (session=${String(useSession)})`,
+    );
+    const queue = store.queue as Array<{ id: string }>;
+    assert.equal(queue.length, 1);
+    assert.equal(queue[0].id, `recovered_${useSession ? 'session' : 'local'}`);
+    if (useSession) {
+      assert.equal(sessionStore.pollLease, undefined, 'Session pollLease must be released');
+    } else {
+      assert.equal(store.pollLease, undefined, 'Local fallback pollLease must be released');
+    }
+  }
+});
+
+test('instrumentation verifies zero fetch/sleep calls inside withStateMutation and commit lock durations stay under 20ms', async () => {
+  const files = buildExtensionFiles();
+  const nowIso = new Date().toISOString();
+  let stateLockDepth = 0;
+  let fetchesInsideLock = 0;
+  let sleepsInsideLock = 0;
+  const commitDurationsMs: number[] = [];
+
+  const { sendMessage, store } = bootBackgroundSandbox(files, {
+    enableSessionStorage: true,
+    enableNavigatorLocks: true,
+    onLockEnter: (name) => {
+      if (name === 'troller_breaker_state_mutation') stateLockDepth += 1;
+    },
+    onLockExit: (name, durationMs) => {
+      if (name === 'troller_breaker_state_mutation') {
+        stateLockDepth -= 1;
+        commitDurationsMs.push(durationMs);
+      }
+    },
+    onFetchStart: () => {
+      if (stateLockDepth > 0) fetchesInsideLock += 1;
+    },
+    onSleepStart: () => {
+      if (stateLockDepth > 0) sleepsInsideLock += 1;
+    },
+    fetchHandler: async (url) => {
+      if (url.includes('weibo.com/ajax/message/cmt')) {
+        await new Promise((r) => setTimeout(r, 25));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: 1,
+            data: {
+              comments: Array.from({ length: 4 }, (_, i) => ({
+                idstr: `inst_${i + 1}`,
+                text_raw: `检测评论 #${i + 1}`,
+                created_at: nowIso,
+                user: { idstr: `iu_${i + 1}`, screen_name: `InstUser_${i + 1}` },
+                status: { idstr: 'ip1', mblogid: 'MInst', text_raw: '原博' },
+              })),
+            },
+          }),
+        };
+      }
+      if (url.includes('weibo.com/ajax/statuses/destroyComment')) {
+        await new Promise((r) => setTimeout(r, 25));
+        return { ok: true, status: 200, json: async () => ({ ok: 1 }) };
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        await new Promise((r) => setTimeout(r, 25));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.88, confidence: 0.92 },
+              unfriendly_category: { choice: 'provocation', confidence: 0.9, probabilities: { provocation: 0.9 } },
+              hostility_level: { score: 2.5, confidence: 0.9, probabilities: { '2': 0.5, '3': 0.5 } },
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      enabled: true,
+      apiKey: 'inst-key',
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-decision-2',
+            apiKey: 'inst-key',
+          },
+          openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', apiKey: '' },
+          jev: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', apiKey: '' },
+        },
+      },
+      platforms: {
+        weibo: { enabled: true, mode: 'spare' },
+        x: { enabled: false, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
+      },
+    },
+  });
+
+  await sendMessage({ type: 'RUN_NOW' });
+  await sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: (store.queue as Array<{ id: string; platform: string }>).map((q) => ({
+      id: q.id,
+      platform: q.platform,
+    })),
+  });
+  await sendMessage({ type: 'ADD_WHITELIST_USER', identifier: 'SafeUser' });
+  await sendMessage({ type: 'CLEAR_LOGS' });
+  await sendMessage({ type: 'CLEAR_OFFENDER_HISTORY', all: true });
+
+  assert.ok(commitDurationsMs.length >= 6, `Expected serialized commits to be recorded, got ${commitDurationsMs.length}`);
+  assert.equal(fetchesInsideLock, 0, 'Zero network fetch calls may run inside withStateMutation');
+  assert.equal(sleepsInsideLock, 0, 'Zero sleep/setTimeout delays may run inside withStateMutation');
+  const maxCommitMs = Math.max(...commitDurationsMs);
+  assert.ok(
+    maxCommitMs < 20,
+    `Expected all withStateMutation commit lock durations < 20ms, got max=${maxCommitMs.toFixed(2)}ms`,
   );
 });

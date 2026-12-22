@@ -167,7 +167,8 @@ const BATCH_CLEAN_DELAY_MS = 3000;
 const MAX_DEBUG_LOGS = 500;
 const FETCH_TIMEOUT_MS = 15000;
 const AI_FETCH_TIMEOUT_MS = 25000;
-const POLL_LOCK_TTL_MS = 120000;
+const POLL_LEASE_STORAGE_KEY = 'pollLease';
+const POLL_LEASE_TTL_MS = 45000;
 const AI_SCAN_CONCURRENCY = 4;
 const THREADS_DISCOVERY_CONCURRENCY = 3;
 const THREADS_CHUNK_FETCH_TIMEOUT_MS = 8000;
@@ -176,8 +177,9 @@ const GEMINI_DECISION_FALLBACK_MODEL = 'gemini-decision-1';
 const GEMINI_DECISION_2_COOLDOWN_MS = 15 * 60 * 1000;
 
 let headerRulesReady = false;
-let activePollPromise = null;
-let activePollStartedAt = 0;
+let pollLeaseChain = Promise.resolve();
+let stateMutationChain = Promise.resolve();
+const inFlightItemKeys = new Set();
 let debugModeCached = null;
 let debugLogWriteChain = Promise.resolve();
 let geminiDecision2CooldownUntil = 0;
@@ -790,6 +792,147 @@ async function getState() {
     onboardingCompleted:
       typeof stored.onboardingCompleted === 'boolean' ? stored.onboardingCompleted : true,
   };
+}
+
+function getPollLeaseStorage() {
+  if (
+    chrome?.storage?.session &&
+    typeof chrome.storage.session.get === 'function' &&
+    typeof chrome.storage.session.set === 'function'
+  ) {
+    return chrome.storage.session;
+  }
+  return chrome.storage.local;
+}
+
+function withPollLeaseLock(fn) {
+  const run = async () => {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator?.locks &&
+      typeof navigator.locks.request === 'function'
+    ) {
+      return navigator.locks.request('troller_breaker_poll_lease', fn);
+    }
+    return fn();
+  };
+  const next = pollLeaseChain.then(run, run);
+  pollLeaseChain = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
+}
+
+async function tryAcquirePollLease({ autoScan = true, force = false } = {}) {
+  return withPollLeaseLock(async () => {
+    const storage = getPollLeaseStorage();
+    const now = Date.now();
+    const stored = await storage.get([POLL_LEASE_STORAGE_KEY]);
+    const existing = stored?.[POLL_LEASE_STORAGE_KEY];
+    if (
+      existing &&
+      typeof existing === 'object' &&
+      typeof existing.expiresAt === 'number' &&
+      existing.expiresAt > now
+    ) {
+      if (force) {
+        const updatedLease = {
+          ...existing,
+          pendingRerun: true,
+          pendingRerunAutoScan: Boolean(existing.pendingRerunAutoScan || autoScan),
+        };
+        await storage.set({ [POLL_LEASE_STORAGE_KEY]: updatedLease });
+        return { acquired: false, lease: updatedLease };
+      }
+      return { acquired: false, lease: existing };
+    }
+    const ownerId = \`poll_\${now}_\${Math.random().toString(36).slice(2, 10)}\`;
+    const newLease = {
+      ownerId,
+      acquiredAt: now,
+      heartbeatAt: now,
+      expiresAt: now + POLL_LEASE_TTL_MS,
+      pendingRerun: false,
+      pendingRerunAutoScan: false,
+    };
+    await storage.set({ [POLL_LEASE_STORAGE_KEY]: newLease });
+    return { acquired: true, lease: newLease };
+  });
+}
+
+async function renewPollLease(ownerId) {
+  if (!ownerId) return false;
+  return withPollLeaseLock(async () => {
+    const storage = getPollLeaseStorage();
+    const now = Date.now();
+    const stored = await storage.get([POLL_LEASE_STORAGE_KEY]);
+    const existing = stored?.[POLL_LEASE_STORAGE_KEY];
+    if (!existing || typeof existing !== 'object' || existing.ownerId !== ownerId) {
+      return false;
+    }
+    const renewed = {
+      ...existing,
+      heartbeatAt: now,
+      expiresAt: now + POLL_LEASE_TTL_MS,
+    };
+    await storage.set({ [POLL_LEASE_STORAGE_KEY]: renewed });
+    return true;
+  });
+}
+
+async function releasePollLease(ownerId) {
+  if (!ownerId) return { released: false, pendingRerun: false, pendingRerunAutoScan: true };
+  return withPollLeaseLock(async () => {
+    const storage = getPollLeaseStorage();
+    const stored = await storage.get([POLL_LEASE_STORAGE_KEY]);
+    const existing = stored?.[POLL_LEASE_STORAGE_KEY];
+    if (!existing || typeof existing !== 'object' || existing.ownerId !== ownerId) {
+      return { released: false, pendingRerun: false, pendingRerunAutoScan: true };
+    }
+    const pendingRerun = Boolean(existing.pendingRerun);
+    const pendingRerunAutoScan = Boolean(existing.pendingRerunAutoScan);
+    if (typeof storage.remove === 'function') {
+      await storage.remove(POLL_LEASE_STORAGE_KEY);
+    } else {
+      await storage.set({ [POLL_LEASE_STORAGE_KEY]: null });
+    }
+    return { released: true, pendingRerun, pendingRerunAutoScan };
+  });
+}
+
+function withStateMutation(mutator) {
+  const runCommit = async () => {
+    const execute = async () => {
+      const state = await getState();
+      const outcome = await mutator(state);
+      if (outcome && typeof outcome === 'object' && ('patch' in outcome || 'value' in outcome)) {
+        if (
+          outcome.patch &&
+          typeof outcome.patch === 'object' &&
+          Object.keys(outcome.patch).length > 0
+        ) {
+          await chrome.storage.local.set(outcome.patch);
+        }
+        return outcome.value;
+      }
+      return outcome;
+    };
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator?.locks &&
+      typeof navigator.locks.request === 'function'
+    ) {
+      return navigator.locks.request('troller_breaker_state_mutation', execute);
+    }
+    return execute();
+  };
+  const next = stateMutationChain.then(runCommit, runCommit);
+  stateMutationChain = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
 }
 
 async function scheduleAlarm(minutes, opts = {}) {
@@ -4299,9 +4442,8 @@ function computePotentialTrolls(history, settings, selfAccounts) {
     });
 }
 
-function pushLog(logs, item, action, decision) {
-  const next = Array.isArray(logs) ? logs : [];
-  next.unshift({
+function createLogEntry(item, action, decision) {
+  return {
     id: item.id,
     platform: item.platform || 'weibo',
     time: new Date().toISOString(),
@@ -4311,20 +4453,114 @@ function pushLog(logs, item, action, decision) {
     isUnfriendlyProb: decision?.isUnfriendlyProb ?? null,
     hostilityScore: decision?.hostilityScore ?? null,
     action,
-  });
+  };
+}
+
+function pushLog(logs, item, action, decision) {
+  const next = Array.isArray(logs) ? logs : [];
+  next.unshift(createLogEntry(item, action, decision));
   return next.slice(0, 300);
 }
 
-async function evaluateAndApplySingle(item, state) {
-  const { settings, stats, jikeAccessToken, jikeRefreshToken, selfAccounts } = state;
+function isEnforcedTerminalStatus(status) {
+  return status === 'deleted' || status === 'hidden' || status === 'collapsed';
+}
+
+function applyMutationDeltaToState(state, delta, options = {}) {
+  const patch = {};
+  const sortAndCapQueue = Boolean(options.sortAndCapQueue);
+
+  if (delta.itemUpdates && delta.itemUpdates.size > 0) {
+    const updatedQueue = state.queue.map((existing) => {
+      const key = queueKey(existing.platform, existing.id);
+      const upd = delta.itemUpdates.get(key);
+      if (!upd) return existing;
+      if (isEnforcedTerminalStatus(existing.status) && !isEnforcedTerminalStatus(upd.status)) {
+        return {
+          ...existing,
+          ...(upd.decision ? { decision: upd.decision } : {}),
+        };
+      }
+      return { ...existing, ...upd };
+    });
+    patch.queue = sortAndCapQueue
+      ? updatedQueue
+          .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0))
+          .slice(0, 250)
+      : updatedQueue.slice(0, 250);
+  }
+
+  if (Array.isArray(delta.newLogs) && delta.newLogs.length > 0) {
+    const nextLogs = Array.isArray(state.logs) ? state.logs.slice() : [];
+    for (const entry of delta.newLogs) {
+      nextLogs.unshift(entry);
+    }
+    patch.logs = nextLogs.slice(0, 300);
+  }
+
+  if (Array.isArray(delta.offenderHits) && delta.offenderHits.length > 0) {
+    let nextHistory = Array.isArray(state.offenderHistory) ? state.offenderHistory : [];
+    for (const hit of delta.offenderHits) {
+      nextHistory = recordOffenderHit(nextHistory, hit.item, hit.status, hit.decision);
+    }
+    patch.offenderHistory = nextHistory;
+  }
+
+  if (delta.statDeltas) {
+    const sd = delta.statDeltas;
+    const hasStatChange =
+      (sd.scanned || 0) !== 0 ||
+      (sd.deleted || 0) !== 0 ||
+      (sd.hidden || 0) !== 0 ||
+      (sd.collapsed || 0) !== 0 ||
+      (sd.flagged || 0) !== 0 ||
+      (sd.kept || 0) !== 0;
+    if (hasStatChange) {
+      patch.stats = {
+        scanned: (state.stats?.scanned || 0) + (sd.scanned || 0),
+        deleted: (state.stats?.deleted || 0) + (sd.deleted || 0),
+        hidden: (state.stats?.hidden || 0) + (sd.hidden || 0),
+        collapsed: (state.stats?.collapsed || 0) + (sd.collapsed || 0),
+        flagged: (state.stats?.flagged || 0) + (sd.flagged || 0),
+        kept: (state.stats?.kept || 0) + (sd.kept || 0),
+      };
+    }
+  }
+
+  if (Array.isArray(delta.seenIds) && delta.seenIds.length > 0) {
+    const seenSet = new Set(state.seenIds);
+    for (const key of delta.seenIds) {
+      seenSet.add(key);
+    }
+    patch.seenIds = Array.from(seenSet).slice(-1000);
+  }
+
+  if (options.extraPatch && typeof options.extraPatch === 'object') {
+    Object.assign(patch, options.extraPatch);
+  }
+
+  return patch;
+}
+
+async function evaluateItemForDelta(item, snapshot) {
+  const { settings, jikeAccessToken, jikeRefreshToken, selfAccounts } = snapshot;
 
   // 博主本人账号或白名单用户直接跳过检测，不调用 Gemini Decision
   if (isSelfAccount(item, settings, selfAccounts) || isWhitelisted(item, settings.whitelistUsers)) {
-    item.status = 'whitelisted';
-    item.errorMessage = undefined;
-    stats.kept = (stats.kept || 0) + 1;
-    state.logs = pushLog(state.logs, item, 'whitelisted', null);
-    return { item, decision: null, finalStatus: 'whitelisted' };
+    const itemPatch = {
+      status: 'whitelisted',
+      errorMessage: undefined,
+    };
+    const updatedItem = { ...item, ...itemPatch };
+    return {
+      item: updatedItem,
+      itemPatch,
+      decision: null,
+      finalStatus: 'whitelisted',
+      logEntry: createLogEntry(updatedItem, 'whitelisted', null),
+      offenderHit: null,
+      statDelta: { kept: 1 },
+    };
   }
 
   const activeProvider = getActiveProviderConfig(settings);
@@ -4336,12 +4572,13 @@ async function evaluateAndApplySingle(item, state) {
   );
   const verdict = evaluatePolicy(item, decision, settings, selfAccounts);
   let finalStatus = verdict.actionStatus;
+  const statDelta = { scanned: 1 };
 
   if (verdict.enforce !== 'none') {
     finalStatus = await enforceCommentAction(item, jikeAccessToken, jikeRefreshToken);
-    if (finalStatus === 'hidden') stats.hidden = (stats.hidden || 0) + 1;
-    else if (finalStatus === 'collapsed') stats.collapsed = (stats.collapsed || 0) + 1;
-    else stats.deleted = (stats.deleted || 0) + 1;
+    if (finalStatus === 'hidden') statDelta.hidden = 1;
+    else if (finalStatus === 'collapsed') statDelta.collapsed = 1;
+    else statDelta.deleted = 1;
 
     if (settings.notifyOnDelete) {
       const pName = getPlatformLabel(settings, item.platform);
@@ -4361,55 +4598,131 @@ async function evaluateAndApplySingle(item, state) {
       });
     }
   } else if (finalStatus === 'dry_run_flagged') {
-    stats.flagged = (stats.flagged || 0) + 1;
+    statDelta.flagged = 1;
   } else {
-    stats.kept = (stats.kept || 0) + 1;
+    statDelta.kept = 1;
   }
 
-  stats.scanned = (stats.scanned || 0) + 1;
-  item.decision = decision;
-  item.status = finalStatus;
-  item.errorMessage = undefined;
-  state.logs = pushLog(state.logs, item, finalStatus, decision);
-  if (isMaliciousOffenseStatus(finalStatus)) {
-    state.offenderHistory = recordOffenderHit(state.offenderHistory, item, finalStatus, decision);
+  const itemPatch = {
+    decision,
+    status: finalStatus,
+    errorMessage: undefined,
+  };
+  const updatedItem = { ...item, ...itemPatch };
+  return {
+    item: updatedItem,
+    itemPatch,
+    decision,
+    finalStatus,
+    logEntry: createLogEntry(updatedItem, finalStatus, decision),
+    offenderHit: isMaliciousOffenseStatus(finalStatus)
+      ? { item: updatedItem, status: finalStatus, decision }
+      : null,
+    statDelta,
+  };
+}
+
+async function evaluateAndApplySingle(item, state) {
+  const result = await evaluateItemForDelta(item, state);
+  Object.assign(item, result.itemPatch);
+  const { stats } = state;
+  if (result.statDelta.scanned) stats.scanned = (stats.scanned || 0) + result.statDelta.scanned;
+  if (result.statDelta.deleted) stats.deleted = (stats.deleted || 0) + result.statDelta.deleted;
+  if (result.statDelta.hidden) stats.hidden = (stats.hidden || 0) + result.statDelta.hidden;
+  if (result.statDelta.collapsed) stats.collapsed = (stats.collapsed || 0) + result.statDelta.collapsed;
+  if (result.statDelta.flagged) stats.flagged = (stats.flagged || 0) + result.statDelta.flagged;
+  if (result.statDelta.kept) stats.kept = (stats.kept || 0) + result.statDelta.kept;
+  if (result.logEntry) {
+    const nextLogs = Array.isArray(state.logs) ? state.logs : [];
+    nextLogs.unshift(result.logEntry);
+    state.logs = nextLogs.slice(0, 300);
   }
-  return { item, decision, finalStatus };
+  if (result.offenderHit) {
+    state.offenderHistory = recordOffenderHit(
+      state.offenderHistory,
+      result.offenderHit.item,
+      result.offenderHit.status,
+      result.offenderHit.decision,
+    );
+  }
+  return { item, decision: result.decision, finalStatus: result.finalStatus };
+}
+
+function isMalformedLegacyThreadsItem(item) {
+  return Boolean(
+    item &&
+      item.platform === 'threads' &&
+      item.authorName === 'Threads 用户' &&
+      !item.commentUrl &&
+      !item.postUrl,
+  );
+}
+
+function mergeSelfAccountEntry(freshEntry, incomingEntry, overrideName = '') {
+  const fresh = freshEntry && typeof freshEntry === 'object' ? freshEntry : {};
+  const incoming = incomingEntry && typeof incomingEntry === 'object' ? incomingEntry : {};
+  const merged = { ...fresh };
+  for (const [k, v] of Object.entries(incoming)) {
+    if (v !== undefined && v !== null && v !== '') {
+      merged[k] = v;
+    } else if (!(k in merged)) {
+      merged[k] = v;
+    }
+  }
+  if (overrideName) {
+    merged.name = overrideName;
+  }
+  return merged;
+}
+
+function mergeSelfAccounts(freshSelfAccounts, incomingSelfAccounts, capturedXHandle = '') {
+  return {
+    weibo: mergeSelfAccountEntry(freshSelfAccounts?.weibo, incomingSelfAccounts?.weibo),
+    x: mergeSelfAccountEntry(freshSelfAccounts?.x, incomingSelfAccounts?.x, capturedXHandle),
+    jike: mergeSelfAccountEntry(freshSelfAccounts?.jike, incomingSelfAccounts?.jike),
+    threads: mergeSelfAccountEntry(freshSelfAccounts?.threads, incomingSelfAccounts?.threads),
+  };
 }
 
 async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
-  if (activePollPromise && Date.now() - activePollStartedAt < POLL_LOCK_TTL_MS) {
+  const leaseAcquire = await tryAcquirePollLease({ autoScan, force });
+  if (!leaseAcquire.acquired) {
+    const existingLease = leaseAcquire.lease || {};
     appendDebugLog('warn', 'poll', 'poll.skipped_busy', {
       autoScan,
       force,
-      runningMs: Date.now() - activePollStartedAt,
+      runningMs: Math.max(0, Date.now() - (existingLease.acquiredAt || Date.now())),
+      pendingRerun: Boolean(force),
     });
     return { ok: true, skipped: true, reason: 'busy', pulledCount: 0, newCount: 0, platformErrors: {} };
   }
 
-  activePollStartedAt = Date.now();
-  const run = (async () => {
+  const leaseOwnerId = leaseAcquire.lease.ownerId;
+  let shouldTriggerRerun = false;
+  let rerunAutoScan = true;
+
+  try {
     const startedAt = Date.now();
-    const state = await getState();
-    const { settings } = state;
+    const initialState = await getState();
+    const { settings } = initialState;
     if (!force && !settings.enabled) return { skipped: true };
 
     const enabledPlatforms = ['weibo', 'x', 'jike', 'threads'].filter((p) => settings.platforms?.[p]?.enabled);
     appendDebugLog('info', 'poll', 'poll.start', { autoScan, force, enabledPlatforms });
 
-    const authInfo = await getAllPlatformAuth(state.jikeAccessToken, state.selfAccounts);
-    state.platformAuth = {
+    const authInfo = await getAllPlatformAuth(initialState.jikeAccessToken, initialState.selfAccounts);
+    const platformAuth = {
       weibo: authInfo.weibo,
       x: authInfo.x,
       jike: authInfo.jike,
       threads: authInfo.threads,
     };
-    state.selfAccounts = authInfo.selfAccounts;
+    let capturedXHandle = '';
 
     const platformErrors = { weibo: null, x: null, jike: null, threads: null };
     const fetchedAll = [];
 
-    // 并行拉取各启用平台，避免单个慢响应阻塞整轮轮询
+    // 并行拉取各启用平台，避免单个慢响应阻塞整轮轮询（全程不持有任何存储锁）
     const platformResults = await Promise.all(
       enabledPlatforms.map(async (platform) => {
         const pStart = Date.now();
@@ -4421,17 +4734,15 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
             list = await fetchXReceivedReplies(
               settings.recentWindowHours,
               (handle) => {
-                if (handle) {
-                  state.selfAccounts.x = { ...(state.selfAccounts.x || {}), name: handle };
-                }
+                if (handle) capturedXHandle = String(handle);
               },
-              state.selfAccounts.x,
+              authInfo.selfAccounts.x,
             );
           } else if (platform === 'jike') {
             list = await fetchJikeReceivedComments(
               settings.recentWindowHours,
               authInfo.sessions.jike.token,
-              state.jikeRefreshToken,
+              initialState.jikeRefreshToken,
             );
           } else if (platform === 'threads') {
             list = await fetchThreadsReceivedReplies(settings.recentWindowHours);
@@ -4451,113 +4762,121 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
       if (r.list.length > 0) fetchedAll.push(...r.list);
     }
 
-    const seenSet = new Set(state.seenIds);
-    const queueMap = new Map(state.queue.map((item) => [queueKey(item.platform, item.id), item]));
-    const newlyAdded = [];
-    const newlyAddedKeys = new Set();
+    await renewPollLease(leaseOwnerId);
 
-    function isMalformedLegacyThreadsItem(item) {
-      return Boolean(
-        item &&
-          item.platform === 'threads' &&
-          item.authorName === 'Threads 用户' &&
-          !item.commentUrl &&
-          !item.postUrl,
+    const errMsgs = Object.values(platformErrors).filter(Boolean);
+
+    // 在序列化状态提交中基于最新存储快照合并拉取结果，不覆盖并发修改的 settings/logs/stats/queue 状态
+    const pullCommit = await withStateMutation((freshState) => {
+      const mergedSelfAccounts = mergeSelfAccounts(
+        freshState.selfAccounts,
+        authInfo.selfAccounts,
+        capturedXHandle,
       );
-    }
 
-    for (const c of fetchedAll) {
-      const key = queueKey(c.platform, c.id);
-      const existing = queueMap.get(key);
-      if (!existing) {
-        // 如果之前写入过同时间戳的旧版残缺 Threads 条目（authorName=Threads 用户且无链接），用修复后的条目替换它
-        if (c.platform === 'threads' && (c.authorName !== 'Threads 用户' || c.commentUrl)) {
-          const cTs = Date.parse(c.createdAt || '');
-          if (Number.isFinite(cTs)) {
-            for (const [oldKey, oldItem] of queueMap.entries()) {
-              if (
-                isMalformedLegacyThreadsItem(oldItem) &&
-                Math.abs(Date.parse(oldItem.createdAt || '') - cTs) <= 2000
-              ) {
-                queueMap.delete(oldKey);
-                break;
+      const freshSettings = freshState.settings;
+      const seenSet = new Set(freshState.seenIds);
+      const queueMap = new Map(freshState.queue.map((item) => [queueKey(item.platform, item.id), item]));
+      const newlyAdded = [];
+      const newlyAddedKeys = new Set();
+
+      for (const c of fetchedAll) {
+        const key = queueKey(c.platform, c.id);
+        const existing = queueMap.get(key);
+        if (!existing) {
+          // 如果之前写入过同时间戳的旧版残缺 Threads 条目（authorName=Threads 用户且无链接），用修复后的条目替换它
+          if (c.platform === 'threads' && (c.authorName !== 'Threads 用户' || c.commentUrl)) {
+            const cTs = Date.parse(c.createdAt || '');
+            if (Number.isFinite(cTs)) {
+              for (const [oldKey, oldItem] of queueMap.entries()) {
+                if (
+                  isMalformedLegacyThreadsItem(oldItem) &&
+                  Math.abs(Date.parse(oldItem.createdAt || '') - cTs) <= 2000
+                ) {
+                  queueMap.delete(oldKey);
+                  break;
+                }
               }
             }
           }
-        }
-        const autoSelf = isSelfAccount(c, settings, state.selfAccounts);
-        const queuedItem = {
-          ...c,
-          status: autoSelf ? 'whitelisted' : 'pending',
-        };
-        queueMap.set(key, queuedItem);
-        if (autoSelf) {
-          seenSet.add(key);
-        } else if (!seenSet.has(key)) {
-          newlyAdded.push(queuedItem);
-          newlyAddedKeys.add(key);
-        }
-      } else if (
-        isMalformedLegacyThreadsItem(existing) &&
-        (c.authorName !== 'Threads 用户' || c.commentUrl || c.text !== existing.text)
-      ) {
-        const autoSelf = isSelfAccount(c, settings, state.selfAccounts);
-        const upgradedItem = {
-          ...c,
-          status: autoSelf ? 'whitelisted' : 'pending',
-        };
-        queueMap.set(key, upgradedItem);
-        if (autoSelf) {
-          seenSet.add(key);
-        } else {
-          newlyAdded.push(upgradedItem);
-          newlyAddedKeys.add(key);
+          const autoSelf = isSelfAccount(c, freshSettings, mergedSelfAccounts);
+          const queuedItem = {
+            ...c,
+            status: autoSelf ? 'whitelisted' : 'pending',
+          };
+          queueMap.set(key, queuedItem);
+          if (autoSelf) {
+            seenSet.add(key);
+          } else if (!seenSet.has(key)) {
+            newlyAdded.push(queuedItem);
+            newlyAddedKeys.add(key);
+          }
+        } else if (
+          isMalformedLegacyThreadsItem(existing) &&
+          (c.authorName !== 'Threads 用户' || c.commentUrl || c.text !== existing.text)
+        ) {
+          const autoSelf = isSelfAccount(c, freshSettings, mergedSelfAccounts);
+          const upgradedItem = {
+            ...c,
+            status: autoSelf ? 'whitelisted' : 'pending',
+          };
+          queueMap.set(key, upgradedItem);
+          if (autoSelf) {
+            seenSet.add(key);
+          } else {
+            newlyAdded.push(upgradedItem);
+            newlyAddedKeys.add(key);
+          }
         }
       }
-    }
 
-    // 同步将队列中遗留的本人待检评论标记为白名单
-    for (const [key, item] of queueMap.entries()) {
-      if (item.status === 'pending' && isSelfAccount(item, settings, state.selfAccounts)) {
-        item.status = 'whitelisted';
-        seenSet.add(key);
+      // 同步将队列中遗留的本人待检评论标记为白名单
+      for (const [key, item] of queueMap.entries()) {
+        if (item.status === 'pending' && isSelfAccount(item, freshSettings, mergedSelfAccounts)) {
+          queueMap.set(key, { ...item, status: 'whitelisted' });
+          seenSet.add(key);
+        }
       }
-    }
 
-    const errMsgs = Object.values(platformErrors).filter(Boolean);
-    const buildSortedQueue = () =>
-      Array.from(queueMap.values())
+      const sortedQueue = Array.from(queueMap.values())
         .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0))
         .slice(0, 250);
 
-    const persistPollState = async () => {
-      await chrome.storage.local.set({
-        queue: buildSortedQueue(),
-        seenIds: Array.from(seenSet).slice(-1000),
-        logs: state.logs,
-        offenderHistory: state.offenderHistory,
-        stats: state.stats,
-        platformAuth: state.platformAuth,
-        selfAccounts: state.selfAccounts,
-        platformErrors,
-        lastCheckAt: new Date().toISOString(),
-        lastError: errMsgs.length > 0 ? errMsgs.join('；') : null,
-        baselineInitialized: true,
-      });
-    };
+      const allPendingCandidates = sortedQueue
+        .filter((item) => item.status === 'pending' && Boolean(freshSettings.platforms?.[item.platform]?.enabled))
+        .sort((a, b) => {
+          const aNew = newlyAddedKeys.has(queueKey(a.platform, a.id)) ? 1 : 0;
+          const bNew = newlyAddedKeys.has(queueKey(b.platform, b.id)) ? 1 : 0;
+          if (bNew !== aNew) return bNew - aNew;
+          return Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0);
+        });
 
-    // 先落盘刚拉取的队列，避免后续 AI 批检耗时较长或 SW 休眠导致拉取结果丢失
-    await persistPollState();
+      return {
+        patch: {
+          queue: sortedQueue,
+          seenIds: Array.from(seenSet).slice(-1000),
+          platformAuth,
+          selfAccounts: mergedSelfAccounts,
+          platformErrors,
+          lastCheckAt: new Date().toISOString(),
+          lastError: errMsgs.length > 0 ? errMsgs.join('；') : null,
+          baselineInitialized: true,
+        },
+        value: {
+          newlyAddedCount: newlyAdded.length,
+          allPendingCandidates,
+          scanSnapshot: {
+            settings: freshSettings,
+            jikeAccessToken: freshState.jikeAccessToken,
+            jikeRefreshToken: freshState.jikeRefreshToken,
+            selfAccounts: mergedSelfAccounts,
+          },
+        },
+      };
+    });
 
-    const activeProviderCfg = getActiveProviderConfig(settings);
-    const allPendingCandidates = Array.from(queueMap.values())
-      .filter((item) => item.status === 'pending' && Boolean(settings.platforms?.[item.platform]?.enabled))
-      .sort((a, b) => {
-        const aNew = newlyAddedKeys.has(queueKey(a.platform, a.id)) ? 1 : 0;
-        const bNew = newlyAddedKeys.has(queueKey(b.platform, b.id)) ? 1 : 0;
-        if (bNew !== aNew) return bNew - aNew;
-        return Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0);
-      });
+    const { newlyAddedCount, allPendingCandidates, scanSnapshot } = pullCommit;
+    const activeProviderCfg = getActiveProviderConfig(scanSnapshot.settings);
 
     let scannedCount = 0;
     let scanErrorCount = 0;
@@ -4577,36 +4896,53 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
         appendDebugLog('info', 'poll', 'poll.scan_start', {
           provider: activeProviderCfg.providerId,
           pendingTotal: allPendingCandidates.length,
-          newlyAddedCount: newlyAdded.length,
+          newlyAddedCount,
           batchSize: scanBatch.length,
         });
 
-        let completedCount = 0;
-        let persistChain = Promise.resolve();
-        await mapWithConcurrency(scanBatch, AI_SCAN_CONCURRENCY, async (item) => {
-          seenSet.add(queueKey(item.platform, item.id));
+        await mapWithConcurrency(scanBatch, AI_SCAN_CONCURRENCY, async (candidate) => {
+          const itemKey = queueKey(candidate.platform, candidate.id);
+          if (inFlightItemKeys.has(itemKey)) return;
+          inFlightItemKeys.add(itemKey);
           try {
-            await evaluateAndApplySingle(item, state);
-            scannedCount += 1;
-          } catch (err) {
-            item.status = 'error';
-            item.errorMessage = err instanceof Error ? err.message : String(err);
-            scanErrorCount += 1;
-            appendDebugLog('error', 'poll', 'poll.item_err', {
-              platform: item.platform,
-              error: item.errorMessage,
-            });
+            let delta;
+            try {
+              const evalRes = await evaluateItemForDelta({ ...candidate }, scanSnapshot);
+              scannedCount += 1;
+              delta = {
+                itemUpdates: new Map([[itemKey, evalRes.itemPatch]]),
+                newLogs: evalRes.logEntry ? [evalRes.logEntry] : [],
+                offenderHits: evalRes.offenderHit ? [evalRes.offenderHit] : [],
+                statDeltas: evalRes.statDelta,
+                seenIds: [itemKey],
+              };
+            } catch (err) {
+              const errMessage = err instanceof Error ? err.message : String(err);
+              scanErrorCount += 1;
+              appendDebugLog('error', 'poll', 'poll.item_err', {
+                platform: candidate.platform,
+                error: errMessage,
+              });
+              delta = {
+                itemUpdates: new Map([[itemKey, { status: 'error', errorMessage: errMessage }]]),
+                seenIds: [itemKey],
+              };
+            }
+            await withStateMutation((freshState) => ({
+              patch: applyMutationDeltaToState(freshState, delta, {
+                sortAndCapQueue: true,
+                extraPatch: { lastCheckAt: new Date().toISOString() },
+              }),
+            }));
+          } finally {
+            inFlightItemKeys.delete(itemKey);
           }
-          completedCount += 1;
-          if (completedCount % AI_SCAN_CONCURRENCY === 0) {
-            persistChain = persistChain.then(() => persistPollState()).catch(() => {});
-          }
+          await renewPollLease(leaseOwnerId);
         });
-        await persistChain;
-        await persistPollState();
 
-        const remainingPendingCount = Array.from(queueMap.values()).filter(
-          (item) => item.status === 'pending' && Boolean(settings.platforms?.[item.platform]?.enabled),
+        const afterScanState = await getState();
+        const remainingPendingCount = afterScanState.queue.filter(
+          (item) => item.status === 'pending' && Boolean(afterScanState.settings.platforms?.[item.platform]?.enabled),
         ).length;
         appendDebugLog(
           'info',
@@ -4624,7 +4960,7 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
 
     appendDebugLog('info', 'poll', 'poll.done', {
       pulledCount: fetchedAll.length,
-      newCount: newlyAdded.length,
+      newCount: newlyAddedCount,
       scannedCount,
       scanErrorCount,
       errorCount: errMsgs.length,
@@ -4633,19 +4969,20 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
     return {
       ok: true,
       pulledCount: fetchedAll.length,
-      newCount: newlyAdded.length,
+      newCount: newlyAddedCount,
       scannedCount,
       platformErrors,
     };
-  })();
-
-  activePollPromise = run;
-  try {
-    return await run;
   } finally {
-    if (activePollPromise === run) {
-      activePollPromise = null;
-      activePollStartedAt = 0;
+    const releaseInfo = await releasePollLease(leaseOwnerId);
+    if (releaseInfo.pendingRerun) {
+      shouldTriggerRerun = true;
+      rerunAutoScan = releaseInfo.pendingRerunAutoScan;
+    }
+    if (shouldTriggerRerun) {
+      Promise.resolve()
+        .then(() => pullAndMaybeScan({ autoScan: rerunAutoScan, force: true }))
+        .catch(() => {});
     }
   }
 }
@@ -4713,9 +5050,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       if (message?.type === 'X_SELF_CAPTURED' && message.handle) {
-        const state = await getState();
-        state.selfAccounts.x = { ...(state.selfAccounts.x || {}), name: String(message.handle) };
-        await chrome.storage.local.set({ selfAccounts: state.selfAccounts });
+        const handle = String(message.handle);
+        await withStateMutation((state) => ({
+          patch: {
+            selfAccounts: {
+              ...state.selfAccounts,
+              x: { ...(state.selfAccounts.x || {}), name: handle },
+            },
+          },
+        }));
         sendResponse({ ok: true });
         return;
       }
@@ -4798,7 +5141,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           platformAuth.jike !== state.platformAuth?.jike ||
           platformAuth.threads !== state.platformAuth?.threads;
         if (authChanged) {
-          chrome.storage.local.set({ platformAuth, selfAccounts: authInfo.selfAccounts }).catch(() => {});
+          withStateMutation((freshState) => ({
+            patch: {
+              platformAuth,
+              selfAccounts: mergeSelfAccounts(freshState.selfAccounts, authInfo.selfAccounts),
+            },
+          })).catch(() => {});
         }
         sendResponse({
           ok: true,
@@ -4830,7 +5178,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           threads: authInfo.threads,
         };
         const debugLogCount = Array.isArray(debugMeta.debugLogs) ? debugMeta.debugLogs.length : 0;
-        chrome.storage.local.set({ platformAuth, selfAccounts: authInfo.selfAccounts }).catch(() => {});
+        withStateMutation((freshState) => ({
+          patch: {
+            platformAuth,
+            selfAccounts: mergeSelfAccounts(freshState.selfAccounts, authInfo.selfAccounts),
+          },
+        })).catch(() => {});
         const potentialTrolls = computePotentialTrolls(
           state.offenderHistory,
           state.settings,
@@ -4870,88 +5223,101 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       if (message?.type === 'SCAN_SINGLE_COMMENT') {
-        const state = await getState();
-        const target = state.queue.find(
+        const snapshot = await getState();
+        const target = snapshot.queue.find(
           (item) => item.id === message.id && (!message.platform || item.platform === message.platform),
         );
         if (!target) {
           sendResponse({ ok: false, error: '队列中未找到该评论' });
           return;
         }
+        const itemKey = queueKey(target.platform, target.id);
+        if (inFlightItemKeys.has(itemKey)) {
+          sendResponse({ ok: true, skipped: true, reason: 'in_flight', item: target });
+          return;
+        }
+        inFlightItemKeys.add(itemKey);
         try {
-          const result = await evaluateAndApplySingle(target, state);
-          const seenSet = new Set(state.seenIds);
-          seenSet.add(queueKey(target.platform, target.id));
-          await chrome.storage.local.set({
-            queue: state.queue,
-            logs: state.logs,
-            offenderHistory: state.offenderHistory,
-            stats: state.stats,
-            seenIds: Array.from(seenSet).slice(-1000),
-          });
+          const evalRes = await evaluateItemForDelta({ ...target }, snapshot);
+          await withStateMutation((freshState) => ({
+            patch: applyMutationDeltaToState(freshState, {
+              itemUpdates: new Map([[itemKey, evalRes.itemPatch]]),
+              newLogs: evalRes.logEntry ? [evalRes.logEntry] : [],
+              offenderHits: evalRes.offenderHit ? [evalRes.offenderHit] : [],
+              statDeltas: evalRes.statDelta,
+              seenIds: [itemKey],
+            }),
+          }));
           appendDebugLog('info', 'scan', 'scan.single_ok', {
             platform: target.platform,
-            status: result.item?.status,
+            status: evalRes.item?.status,
           }, Date.now() - msgStartedAt);
-          sendResponse({ ok: true, item: result.item });
+          sendResponse({ ok: true, item: evalRes.item });
         } catch (err) {
-          target.status = 'error';
-          target.errorMessage = err instanceof Error ? err.message : String(err);
-          await chrome.storage.local.set({ queue: state.queue });
+          const errorMessage = err instanceof Error ? err.message : String(err);
+          await withStateMutation((freshState) => ({
+            patch: applyMutationDeltaToState(freshState, {
+              itemUpdates: new Map([[itemKey, { status: 'error', errorMessage }]]),
+            }),
+          }));
           appendDebugLog('error', 'scan', 'scan.single_err', {
             platform: target.platform,
-            error: target.errorMessage,
+            error: errorMessage,
           }, Date.now() - msgStartedAt);
-          sendResponse({ ok: false, error: target.errorMessage });
+          sendResponse({ ok: false, error: errorMessage });
+        } finally {
+          inFlightItemKeys.delete(itemKey);
         }
         return;
       }
 
       if (message?.type === 'SCAN_ALL_PENDING') {
-        const state = await getState();
-        const pending = state.queue.filter(
+        const snapshot = await getState();
+        const pending = snapshot.queue.filter(
           (item) =>
             (item.status === 'pending' || item.status === 'error') &&
             (!message.platform || message.platform === 'all' || item.platform === message.platform),
         );
-        const seenSet = new Set(state.seenIds);
         let processed = 0;
         let failed = 0;
         const batch = pending.slice(0, 30);
-        const persistScanState = () =>
-          chrome.storage.local.set({
-            queue: state.queue,
-            logs: state.logs,
-            offenderHistory: state.offenderHistory,
-            stats: state.stats,
-            seenIds: Array.from(seenSet).slice(-1000),
-          });
-        let completed = 0;
-        let persistChain = Promise.resolve();
         await mapWithConcurrency(batch, AI_SCAN_CONCURRENCY, async (item) => {
+          const itemKey = queueKey(item.platform, item.id);
+          if (inFlightItemKeys.has(itemKey)) return;
+          inFlightItemKeys.add(itemKey);
           try {
-            await evaluateAndApplySingle(item, state);
-            seenSet.add(queueKey(item.platform, item.id));
-            processed += 1;
-          } catch (err) {
-            item.status = 'error';
-            item.errorMessage = err instanceof Error ? err.message : String(err);
-            failed += 1;
-          }
-          completed += 1;
-          if (completed % AI_SCAN_CONCURRENCY === 0) {
-            persistChain = persistChain.then(() => persistScanState()).catch(() => {});
+            let delta;
+            try {
+              const evalRes = await evaluateItemForDelta({ ...item }, snapshot);
+              processed += 1;
+              delta = {
+                itemUpdates: new Map([[itemKey, evalRes.itemPatch]]),
+                newLogs: evalRes.logEntry ? [evalRes.logEntry] : [],
+                offenderHits: evalRes.offenderHit ? [evalRes.offenderHit] : [],
+                statDeltas: evalRes.statDelta,
+                seenIds: [itemKey],
+              };
+            } catch (err) {
+              const errorMessage = err instanceof Error ? err.message : String(err);
+              failed += 1;
+              delta = {
+                itemUpdates: new Map([[itemKey, { status: 'error', errorMessage }]]),
+              };
+            }
+            await withStateMutation((freshState) => ({
+              patch: applyMutationDeltaToState(freshState, delta),
+            }));
+          } finally {
+            inFlightItemKeys.delete(itemKey);
           }
         });
-        await persistChain;
-        await persistScanState();
         appendDebugLog('info', 'scan', 'scan.batch_done', { processed, failed }, Date.now() - msgStartedAt);
         sendResponse({ ok: true, processed });
         return;
       }
 
       if (message?.type === 'ENFORCE_COMMENTS_BATCH' || message?.type === 'DELETE_COMMENTS_BATCH') {
-        const state = await getState();
+        const snapshot = await getState();
         const rawItems = Array.isArray(message.items)
           ? message.items
           : Array.isArray(message.ids)
@@ -4968,11 +5334,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
         for (let start = 0; start < rawItems.length; start += BATCH_CLEAN_CHUNK_SIZE) {
           const chunk = rawItems.slice(start, start + BATCH_CLEAN_CHUNK_SIZE);
+          const freshChunkState = start === 0 ? snapshot : await getState();
           const platformLanes = new Map();
           const seenChunkKeys = new Set();
 
           for (const reqItem of chunk) {
-            const item = state.queue.find(
+            const item = freshChunkState.queue.find(
               (q) => q.id === String(reqItem.id) && (!reqItem.platform || q.platform === reqItem.platform),
             );
             if (
@@ -4984,59 +5351,72 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               continue;
             }
             const itemKey = queueKey(item.platform, item.id);
-            if (seenChunkKeys.has(itemKey)) continue;
+            if (seenChunkKeys.has(itemKey) || inFlightItemKeys.has(itemKey)) continue;
             seenChunkKeys.add(itemKey);
             const plat = item.platform || 'weibo';
             if (!platformLanes.has(plat)) platformLanes.set(plat, []);
-            platformLanes.get(plat).push(item);
+            platformLanes.get(plat).push({ ...item });
           }
+
+          const chunkItemUpdates = new Map();
+          const chunkLogs = [];
+          const chunkOffenderHits = [];
+          const chunkStatDeltas = { deleted: 0, hidden: 0, collapsed: 0 };
 
           await Promise.all(
             Array.from(platformLanes.values()).map(async (laneItems) => {
               for (const item of laneItems) {
+                const itemKey = queueKey(item.platform, item.id);
+                if (inFlightItemKeys.has(itemKey)) continue;
+                inFlightItemKeys.add(itemKey);
                 try {
                   const finalStatus = await enforceCommentAction(
                     item,
-                    state.jikeAccessToken,
-                    state.jikeRefreshToken,
+                    freshChunkState.jikeAccessToken,
+                    freshChunkState.jikeRefreshToken,
                   );
-                  item.status = finalStatus;
-                  item.errorMessage = undefined;
+                  const updatedItem = { ...item, status: finalStatus, errorMessage: undefined };
+                  chunkItemUpdates.set(itemKey, { status: finalStatus, errorMessage: undefined });
                   if (finalStatus === 'hidden') {
                     hiddenCount += 1;
-                    state.stats.hidden = (state.stats.hidden || 0) + 1;
+                    chunkStatDeltas.hidden += 1;
                   } else if (finalStatus === 'collapsed') {
                     collapsedCount += 1;
-                    state.stats.collapsed = (state.stats.collapsed || 0) + 1;
+                    chunkStatDeltas.collapsed += 1;
                   } else {
                     deletedCount += 1;
-                    state.stats.deleted = (state.stats.deleted || 0) + 1;
+                    chunkStatDeltas.deleted += 1;
                   }
-                  state.logs = pushLog(state.logs, item, finalStatus, item.decision);
-                  state.offenderHistory = recordOffenderHit(
-                    state.offenderHistory,
-                    item,
-                    finalStatus,
-                    item.decision,
-                  );
+                  chunkLogs.push(createLogEntry(updatedItem, finalStatus, updatedItem.decision));
+                  chunkOffenderHits.push({
+                    item: updatedItem,
+                    status: finalStatus,
+                    decision: updatedItem.decision,
+                  });
                 } catch (err) {
                   const errMsg = err instanceof Error ? err.message : String(err);
                   appendDebugLog('error', 'action', 'action.enforce_err', {
                     platform: item.platform,
                     error: errMsg,
                   });
-                  errors.push(\`[\${getPlatformLabel(state.settings, item.platform)}] @\${item.authorName}: \${errMsg}\`);
+                  errors.push(\`[\${getPlatformLabel(freshChunkState.settings, item.platform)}] @\${item.authorName}: \${errMsg}\`);
+                } finally {
+                  inFlightItemKeys.delete(itemKey);
                 }
               }
             }),
           );
 
-          await chrome.storage.local.set({
-            queue: state.queue,
-            logs: state.logs,
-            offenderHistory: state.offenderHistory,
-            stats: state.stats,
-          });
+          if (chunkItemUpdates.size > 0) {
+            await withStateMutation((freshState) => ({
+              patch: applyMutationDeltaToState(freshState, {
+                itemUpdates: chunkItemUpdates,
+                newLogs: chunkLogs,
+                offenderHits: chunkOffenderHits,
+                statDeltas: chunkStatDeltas,
+              }),
+            }));
+          }
 
           if (start + BATCH_CLEAN_CHUNK_SIZE < rawItems.length) {
             await sleep(BATCH_CLEAN_DELAY_MS);
@@ -5127,119 +5507,133 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
       if (message?.type === 'UPDATE_SETTINGS') {
         geminiDecision2CooldownUntil = 0;
-        const state = await getState();
         const patch = message.settings || {};
-        const nextPlatforms = normalizePlatforms(
-          patch.platforms || state.settings.platforms,
-          patch.dryRun,
-        );
-        const mergedProviderRaw = patch.decisionProvider
-          ? {
-              activeProvider:
-                patch.decisionProvider.activeProvider ||
-                state.settings.decisionProvider.activeProvider,
-              providers: {
-                gemini: {
-                  ...state.settings.decisionProvider.providers.gemini,
-                  ...(patch.decisionProvider.providers?.gemini || {}),
+        const committed = await withStateMutation((state) => {
+          const nextPlatforms = normalizePlatforms(
+            patch.platforms || state.settings.platforms,
+            patch.dryRun,
+          );
+          const mergedProviderRaw = patch.decisionProvider
+            ? {
+                activeProvider:
+                  patch.decisionProvider.activeProvider ||
+                  state.settings.decisionProvider.activeProvider,
+                providers: {
+                  gemini: {
+                    ...state.settings.decisionProvider.providers.gemini,
+                    ...(patch.decisionProvider.providers?.gemini || {}),
+                  },
+                  openai: {
+                    ...state.settings.decisionProvider.providers.openai,
+                    ...(patch.decisionProvider.providers?.openai || {}),
+                  },
+                  jev: {
+                    ...state.settings.decisionProvider.providers.jev,
+                    ...(patch.decisionProvider.providers?.jev || {}),
+                  },
                 },
-                openai: {
-                  ...state.settings.decisionProvider.providers.openai,
-                  ...(patch.decisionProvider.providers?.openai || {}),
-                },
-                jev: {
-                  ...state.settings.decisionProvider.providers.jev,
-                  ...(patch.decisionProvider.providers?.jev || {}),
-                },
-              },
-            }
-          : state.settings.decisionProvider;
-        const nextDecisionProvider = normalizeProviderSettings(
-          mergedProviderRaw,
-          typeof patch.apiKey === 'string' ? patch.apiKey : state.settings.apiKey,
-        );
-        const next = {
-          ...state.settings,
-          ...patch,
-          debugMode:
-            typeof patch.debugMode === 'boolean' ? patch.debugMode : Boolean(state.settings.debugMode),
-          language: ['auto', 'zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'].includes(patch.language)
-            ? patch.language
-            : state.settings.language,
-          decisionProvider: nextDecisionProvider,
-          apiKey: nextDecisionProvider.providers[nextDecisionProvider.activeProvider]?.apiKey || '',
-          platforms: nextPlatforms,
-        };
-        debugModeCached = next.debugMode;
-        const storagePatch = { settings: next };
-        if (typeof message.onboardingCompleted === 'boolean') {
-          storagePatch.onboardingCompleted = message.onboardingCompleted;
-        }
-        await chrome.storage.local.set(storagePatch);
-        const turnedOnWithKey = !state.settings.enabled && Boolean(next.enabled) && Boolean(next.apiKey);
-        await scheduleAlarm(next.pollIntervalMinutes, { runSoon: turnedOnWithKey });
+              }
+            : state.settings.decisionProvider;
+          const nextDecisionProvider = normalizeProviderSettings(
+            mergedProviderRaw,
+            typeof patch.apiKey === 'string' ? patch.apiKey : state.settings.apiKey,
+          );
+          const next = {
+            ...state.settings,
+            ...patch,
+            debugMode:
+              typeof patch.debugMode === 'boolean' ? patch.debugMode : Boolean(state.settings.debugMode),
+            language: ['auto', 'zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'].includes(patch.language)
+              ? patch.language
+              : state.settings.language,
+            decisionProvider: nextDecisionProvider,
+            apiKey: nextDecisionProvider.providers[nextDecisionProvider.activeProvider]?.apiKey || '',
+            platforms: nextPlatforms,
+          };
+          debugModeCached = next.debugMode;
+          const storagePatch = { settings: next };
+          if (typeof message.onboardingCompleted === 'boolean') {
+            storagePatch.onboardingCompleted = message.onboardingCompleted;
+          }
+          const turnedOnWithKey = !state.settings.enabled && Boolean(next.enabled) && Boolean(next.apiKey);
+          return {
+            patch: storagePatch,
+            value: {
+              next,
+              turnedOnWithKey,
+              onboardingCompleted:
+                typeof message.onboardingCompleted === 'boolean'
+                  ? message.onboardingCompleted
+                  : state.onboardingCompleted,
+            },
+          };
+        });
+        await scheduleAlarm(committed.next.pollIntervalMinutes, { runSoon: committed.turnedOnWithKey });
         await appendDebugLog('info', 'settings', 'settings.updated', {
-          enabled: next.enabled,
-          debugMode: next.debugMode,
-          activeProvider: next.decisionProvider.activeProvider,
-          pollIntervalMinutes: next.pollIntervalMinutes,
+          enabled: committed.next.enabled,
+          debugMode: committed.next.debugMode,
+          activeProvider: committed.next.decisionProvider.activeProvider,
+          pollIntervalMinutes: committed.next.pollIntervalMinutes,
         }, Date.now() - msgStartedAt);
         sendResponse({
           ok: true,
-          settings: next,
-          onboardingCompleted:
-            typeof message.onboardingCompleted === 'boolean'
-              ? message.onboardingCompleted
-              : state.onboardingCompleted,
+          settings: committed.next,
+          onboardingCompleted: committed.onboardingCompleted,
         });
         return;
       }
 
       if (message?.type === 'CLEAR_LOGS') {
-        await chrome.storage.local.set({ logs: [] });
+        await withStateMutation(() => ({
+          patch: { logs: [] },
+        }));
         sendResponse({ ok: true });
         return;
       }
 
       if (message?.type === 'ADD_WHITELIST_USER') {
-        const state = await getState();
         const rawId = String(message.identifier || '').trim().replace(/^@/, '');
-        if (!rawId) {
-          sendResponse({ ok: false, error: tr(state.settings, 'errInvalidWhitelist') });
-          return;
-        }
-        const existing = state.settings.whitelistUsers || [];
-        const exists = existing.some(
-          (u) => String(u).trim().replace(/^@/, '').toLowerCase() === rawId.toLowerCase(),
-        );
-        const nextSettings = {
-          ...state.settings,
-          whitelistUsers: exists ? existing : [...existing, rawId],
-        };
-        await chrome.storage.local.set({ settings: nextSettings });
-        sendResponse({ ok: true, settings: nextSettings });
+        const outcome = await withStateMutation((state) => {
+          if (!rawId) {
+            return {
+              value: { ok: false, error: tr(state.settings, 'errInvalidWhitelist') },
+            };
+          }
+          const existing = state.settings.whitelistUsers || [];
+          const exists = existing.some(
+            (u) => String(u).trim().replace(/^@/, '').toLowerCase() === rawId.toLowerCase(),
+          );
+          const nextSettings = {
+            ...state.settings,
+            whitelistUsers: exists ? existing : [...existing, rawId],
+          };
+          return {
+            patch: { settings: nextSettings },
+            value: { ok: true, settings: nextSettings },
+          };
+        });
+        sendResponse(outcome);
         return;
       }
 
       if (message?.type === 'CLEAR_OFFENDER_HISTORY') {
-        const state = await getState();
-        if (message.all) {
-          await chrome.storage.local.set({ offenderHistory: [] });
-          sendResponse({ ok: true });
-          return;
-        }
-        const plat = String(message.platform || '');
-        const targetUid = String(message.authorUid || '').trim().toLowerCase();
-        const targetName = String(message.authorName || '').trim().replace(/^@/, '').toLowerCase();
-        const filtered = state.offenderHistory.filter((rec) => {
-          if (rec.platform !== plat) return true;
-          const rUid = String(rec.authorUid || '').trim().toLowerCase();
-          const rName = String(rec.authorName || '').trim().replace(/^@/, '').toLowerCase();
-          if (targetUid && rUid && targetUid === rUid) return false;
-          if (targetName && rName && targetName === rName) return false;
-          return true;
+        await withStateMutation((state) => {
+          if (message.all) {
+            return { patch: { offenderHistory: [] } };
+          }
+          const plat = String(message.platform || '');
+          const targetUid = String(message.authorUid || '').trim().toLowerCase();
+          const targetName = String(message.authorName || '').trim().replace(/^@/, '').toLowerCase();
+          const filtered = state.offenderHistory.filter((rec) => {
+            if (rec.platform !== plat) return true;
+            const rUid = String(rec.authorUid || '').trim().toLowerCase();
+            const rName = String(rec.authorName || '').trim().replace(/^@/, '').toLowerCase();
+            if (targetUid && rUid && targetUid === rUid) return false;
+            if (targetName && rName && targetName === rName) return false;
+            return true;
+          });
+          return { patch: { offenderHistory: filtered } };
         });
-        await chrome.storage.local.set({ offenderHistory: filtered });
         sendResponse({ ok: true });
         return;
       }
