@@ -165,6 +165,10 @@ const POTENTIAL_TROLL_MIN_EXCLUSIVE = 3;
 const BATCH_CLEAN_CHUNK_SIZE = 10;
 const BATCH_CLEAN_DELAY_MS = 3000;
 const MAX_DEBUG_LOGS = 500;
+const DEBUG_LOG_FLUSH_DEBOUNCE_MS = 500;
+const DEBUG_LOG_FLUSH_BATCH_SIZE = 20;
+const POPUP_FALLBACK_DEBUG_LOGS_KEY = 'popupFallbackDebugLogs';
+const MAX_POPUP_FALLBACK_DEBUG_LOGS = 50;
 const FETCH_TIMEOUT_MS = 15000;
 const AI_FETCH_TIMEOUT_MS = 25000;
 const POLL_LEASE_STORAGE_KEY = 'pollLease';
@@ -181,7 +185,10 @@ let pollLeaseChain = Promise.resolve();
 let stateMutationChain = Promise.resolve();
 const inFlightItemKeys = new Set();
 let debugModeCached = null;
+let debugModeInitPromise = null;
 let debugLogWriteChain = Promise.resolve();
+let debugLogBuffer = [];
+let debugLogFlushTimer = null;
 let geminiDecision2CooldownUntil = 0;
 let threadsHideMutationDiscoveryPromise = null;
 
@@ -460,18 +467,31 @@ function sanitizeSettingsForDebug(settings) {
 
 async function isDebugEnabled() {
   if (typeof debugModeCached === 'boolean') return debugModeCached;
-  try {
-    const stored = await chrome.storage.local.get(['settings']);
-    debugModeCached = Boolean(stored?.settings?.debugMode);
-  } catch {
-    debugModeCached = false;
+  if (!debugModeInitPromise) {
+    debugModeInitPromise = Promise.resolve()
+      .then(() => chrome.storage.local.get(['settings']))
+      .then((stored) => {
+        if (typeof debugModeCached !== 'boolean') {
+          debugModeCached = Boolean(stored?.settings?.debugMode);
+        }
+        return debugModeCached;
+      })
+      .catch(() => {
+        if (typeof debugModeCached !== 'boolean') {
+          debugModeCached = false;
+        }
+        return debugModeCached;
+      })
+      .finally(() => {
+        debugModeInitPromise = null;
+      });
   }
-  return debugModeCached;
+  return debugModeInitPromise;
 }
 
-function appendDebugLog(level, source, event, detail = null, durationMs = null) {
-  const entry = {
-    ts: new Date().toISOString(),
+function buildSanitizedDebugEntry(level, source, event, detail = null, durationMs = null, ts = null) {
+  return {
+    ts: typeof ts === 'string' && ts ? ts : new Date().toISOString(),
     level: ['info', 'warn', 'error'].includes(level) ? level : 'info',
     source: String(source || 'background').slice(0, 32),
     event: String(event || 'event').slice(0, 64),
@@ -480,18 +500,116 @@ function appendDebugLog(level, source, event, detail = null, durationMs = null) 
       : {}),
     ...(detail !== null && detail !== undefined ? { detail: sanitizeDebugValue(detail) } : {}),
   };
+}
+
+function clearDebugLogFlushTimer() {
+  if (debugLogFlushTimer !== null) {
+    clearTimeout(debugLogFlushTimer);
+    debugLogFlushTimer = null;
+  }
+}
+
+function scheduleDebugLogFlush() {
+  clearDebugLogFlushTimer();
+  debugLogFlushTimer = setTimeout(() => {
+    debugLogFlushTimer = null;
+    flushDebugLogs();
+  }, DEBUG_LOG_FLUSH_DEBOUNCE_MS);
+}
+
+function flushDebugLogs(options = {}) {
+  const mergeFallback = options?.mergeFallback !== false;
+  clearDebugLogFlushTimer();
+  const pendingEntries = debugLogBuffer.length > 0 ? debugLogBuffer : [];
+  if (pendingEntries.length > 0) {
+    debugLogBuffer = [];
+  }
+  if (pendingEntries.length === 0 && !mergeFallback) {
+    return debugLogWriteChain;
+  }
 
   debugLogWriteChain = debugLogWriteChain
     .then(async () => {
-      if (!(await isDebugEnabled())) return;
-      const stored = await chrome.storage.local.get(['debugLogs']);
-      const list = Array.isArray(stored.debugLogs) ? stored.debugLogs : [];
-      list.unshift(entry);
-      const nextLogs = list.slice(0, MAX_DEBUG_LOGS);
-      await chrome.storage.local.set({ debugLogs: nextLogs, debugLogCount: nextLogs.length });
+      if (pendingEntries.length === 0) {
+        const fallbackStored = await chrome.storage.local.get([POPUP_FALLBACK_DEBUG_LOGS_KEY]);
+        const rawFallback = Array.isArray(fallbackStored?.[POPUP_FALLBACK_DEBUG_LOGS_KEY])
+          ? fallbackStored[POPUP_FALLBACK_DEBUG_LOGS_KEY]
+          : [];
+        if (rawFallback.length === 0) return;
+        const fallbackEntries = rawFallback.map((e) => sanitizeDebugValue(e));
+        const stored = await chrome.storage.local.get(['debugLogs']);
+        const existing = Array.isArray(stored.debugLogs) ? stored.debugLogs : [];
+        const merged = [...fallbackEntries, ...existing]
+          .sort((a, b) => (Date.parse(b?.ts || 0) || 0) - (Date.parse(a?.ts || 0) || 0))
+          .slice(0, MAX_DEBUG_LOGS);
+        await chrome.storage.local.set({
+          debugLogs: merged,
+          debugLogCount: merged.length,
+          [POPUP_FALLBACK_DEBUG_LOGS_KEY]: [],
+        });
+        return;
+      }
+
+      const keysToRead = mergeFallback ? ['debugLogs', POPUP_FALLBACK_DEBUG_LOGS_KEY] : ['debugLogs'];
+      const stored = await chrome.storage.local.get(keysToRead);
+      const existing = Array.isArray(stored.debugLogs) ? stored.debugLogs : [];
+      const rawFallback =
+        mergeFallback && Array.isArray(stored?.[POPUP_FALLBACK_DEBUG_LOGS_KEY])
+          ? stored[POPUP_FALLBACK_DEBUG_LOGS_KEY]
+          : [];
+      const fallbackEntries = rawFallback.length > 0 ? rawFallback.map((e) => sanitizeDebugValue(e)) : [];
+      const combined =
+        fallbackEntries.length > 0
+          ? [...pendingEntries, ...fallbackEntries, ...existing].sort(
+              (a, b) => (Date.parse(b?.ts || 0) || 0) - (Date.parse(a?.ts || 0) || 0),
+            )
+          : [...pendingEntries, ...existing];
+      const nextLogs = combined.slice(0, MAX_DEBUG_LOGS);
+      const patch = { debugLogs: nextLogs, debugLogCount: nextLogs.length };
+      if (rawFallback.length > 0) {
+        patch[POPUP_FALLBACK_DEBUG_LOGS_KEY] = [];
+      }
+      await chrome.storage.local.set(patch);
     })
     .catch(() => {});
   return debugLogWriteChain;
+}
+
+function enqueueDebugLogEntry(entry) {
+  debugLogBuffer.unshift(entry);
+  if (debugLogBuffer.length > MAX_DEBUG_LOGS) {
+    debugLogBuffer.length = MAX_DEBUG_LOGS;
+  }
+  if (debugLogBuffer.length >= DEBUG_LOG_FLUSH_BATCH_SIZE) {
+    return flushDebugLogs();
+  }
+  scheduleDebugLogFlush();
+  return Promise.resolve();
+}
+
+function appendDebugLog(level, source, event, detail = null, durationMs = null) {
+  if (debugModeCached === false) {
+    return Promise.resolve();
+  }
+  if (debugModeCached !== true) {
+    const capturedAt = Date.now();
+    return isDebugEnabled()
+      .then((enabled) => {
+        if (!enabled) return;
+        const entry = buildSanitizedDebugEntry(
+          level,
+          source,
+          event,
+          detail,
+          durationMs,
+          new Date(capturedAt).toISOString(),
+        );
+        return enqueueDebugLogEntry(entry);
+      })
+      .catch(() => {});
+  }
+  const entry = buildSanitizedDebugEntry(level, source, event, detail, durationMs);
+  return enqueueDebugLogEntry(entry);
 }
 
 async function mapWithConcurrency(items, concurrency, worker) {
@@ -5213,6 +5331,7 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
       platformErrors,
     };
   } finally {
+    await flushDebugLogs({ mergeFallback: debugModeCached !== false });
     const releaseInfo = await releasePollLease(leaseOwnerId);
     if (releaseInfo.pendingRerun) {
       shouldTriggerRerun = true;
@@ -5271,6 +5390,15 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
+if (chrome.storage?.onChanged?.addListener) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if (changes && Object.prototype.hasOwnProperty.call(changes, 'settings')) {
+      debugModeCached = Boolean(changes.settings?.newValue?.debugMode);
+    }
+  });
+}
+
 ensurePlatformHeaderRules().catch(() => {});
 appendDebugLog('info', 'lifecycle', 'sw.wakeup', { version: EXTENSION_VERSION });
 
@@ -5318,7 +5446,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       if (message?.type === 'EXPORT_DEBUG_LOGS') {
-        await debugLogWriteChain;
+        await flushDebugLogs();
         const state = await getState();
         const storedDebug = await chrome.storage.local.get(['debugLogs']);
         const rawEntries = Array.isArray(storedDebug.debugLogs) ? storedDebug.debugLogs : [];
@@ -5358,8 +5486,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       if (message?.type === 'CLEAR_DEBUG_LOGS') {
+        clearDebugLogFlushTimer();
+        debugLogBuffer = [];
+        await flushDebugLogs({ mergeFallback: false });
+        debugLogWriteChain = debugLogWriteChain
+          .then(async () => {
+            clearDebugLogFlushTimer();
+            debugLogBuffer = [];
+            await chrome.storage.local.set({
+              debugLogs: [],
+              debugLogCount: 0,
+              [POPUP_FALLBACK_DEBUG_LOGS_KEY]: [],
+            });
+          })
+          .catch(() => {});
         await debugLogWriteChain;
-        await chrome.storage.local.set({ debugLogs: [], debugLogCount: 0 });
         sendResponse({ ok: true });
         return;
       }
@@ -5416,6 +5557,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       if (message?.type === 'GET_STATE') {
+        await flushDebugLogs();
         const includeTrolls = message.includeTrolls !== false;
         const stateKeys = [
           'settings',
@@ -6254,30 +6396,108 @@ function renderPlatformCell(el, platId, cfg, loggedIn) {
 
 const POPUP_MSG_TIMEOUT_MS = 2500;
 const POPUP_STORAGE_TIMEOUT_MS = 800;
-const POPUP_MAX_DEBUG_LOGS = 500;
-let popupDebugEnabled = false;
+const POPUP_FALLBACK_DEBUG_LOGS_KEY = 'popupFallbackDebugLogs';
+const POPUP_MAX_FALLBACK_DEBUG_LOGS = 50;
+const POPUP_FALLBACK_EVENTS = new Set(['popup.bg_fail', 'popup.bg_timeout']);
+const POPUP_DEBUG_SENSITIVE_KEY_RE = /api[-_]?key|authorization|cookie|token|secret|password|xsrf|ct0|^sub$|^sup$/i;
+const POPUP_DEBUG_GOOG_KEY_RE = new RegExp('AI' + 'za[A-Za-z0-9_-]{10,}', 'g');
+const POPUP_DEBUG_SK_KEY_RE = new RegExp('sk-[A-Za-z0-9_-]{12,}', 'g');
+const POPUP_DEBUG_BEARER_RE = /Bearer\\s+[A-Za-z0-9._~+/=-]{12,}/gi;
+let popupDebugEnabled = null;
+let popupFallbackWriteChain = Promise.resolve();
+
+function sanitizePopupDebugValue(val, depth = 0) {
+  if (val === null || val === undefined) return val;
+  if (depth > 6) return '[TRUNCATED]';
+  if (typeof val === 'string') {
+    const scrubbed = val
+      .replace(POPUP_DEBUG_GOOG_KEY_RE, '[REDACTED_KEY]')
+      .replace(POPUP_DEBUG_SK_KEY_RE, '[REDACTED_KEY]')
+      .replace(POPUP_DEBUG_BEARER_RE, 'Bearer [REDACTED]');
+    return scrubbed.length > 600 ? scrubbed.slice(0, 600) + '…' : scrubbed;
+  }
+  if (typeof val === 'number' || typeof val === 'boolean') return val;
+  if (Array.isArray(val)) {
+    return val.slice(0, 60).map((item) => sanitizePopupDebugValue(item, depth + 1));
+  }
+  if (typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (POPUP_DEBUG_SENSITIVE_KEY_RE.test(k) && typeof v !== 'boolean') {
+        out[k] = v ? '[REDACTED]' : '';
+      } else {
+        out[k] = sanitizePopupDebugValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return String(val);
+}
+
+function appendPopupFallbackDebugLog(level, event, detail = null, durationMs = null) {
+  if (!chrome.storage?.local?.get || !chrome.storage?.local?.set) return Promise.resolve();
+  const entry = {
+    ts: new Date().toISOString(),
+    level: ['info', 'warn', 'error'].includes(level) ? level : 'info',
+    source: 'popup',
+    event: String(event || 'popup.event').slice(0, 64),
+    ...(typeof durationMs === 'number' && Number.isFinite(durationMs)
+      ? { durationMs: Math.round(durationMs) }
+      : {}),
+    ...(detail !== null && detail !== undefined ? { detail: sanitizePopupDebugValue(detail) } : {}),
+  };
+  popupFallbackWriteChain = popupFallbackWriteChain
+    .then(async () => {
+      const stored = await chrome.storage.local.get([POPUP_FALLBACK_DEBUG_LOGS_KEY]);
+      const list = Array.isArray(stored?.[POPUP_FALLBACK_DEBUG_LOGS_KEY])
+        ? stored[POPUP_FALLBACK_DEBUG_LOGS_KEY]
+        : [];
+      list.unshift(entry);
+      const nextLogs = list.slice(0, POPUP_MAX_FALLBACK_DEBUG_LOGS);
+      await chrome.storage.local.set({ [POPUP_FALLBACK_DEBUG_LOGS_KEY]: nextLogs });
+    })
+    .catch(() => {});
+  return popupFallbackWriteChain;
+}
 
 async function logPopupDebugDirectly(level, event, detail = null, durationMs = null) {
   try {
-    if (!chrome.storage?.local?.get || !chrome.storage?.local?.set) return;
-    const stored = await chrome.storage.local.get(['settings', 'debugLogs']);
-    const enabled = popupDebugEnabled || Boolean(stored?.settings?.debugMode);
-    if (!enabled) return;
-    popupDebugEnabled = true;
-    const list = Array.isArray(stored.debugLogs) ? stored.debugLogs : [];
-    const entry = {
-      ts: new Date().toISOString(),
-      level: ['info', 'warn', 'error'].includes(level) ? level : 'info',
-      source: 'popup',
-      event: String(event || 'popup.event').slice(0, 64),
-      ...(typeof durationMs === 'number' && Number.isFinite(durationMs)
-        ? { durationMs: Math.round(durationMs) }
-        : {}),
-      ...(detail !== null && detail !== undefined ? { detail } : {}),
-    };
-    list.unshift(entry);
-    const nextLogs = list.slice(0, POPUP_MAX_DEBUG_LOGS);
-    await chrome.storage.local.set({ debugLogs: nextLogs, debugLogCount: nextLogs.length });
+    if (popupDebugEnabled === false) return;
+    if (popupDebugEnabled !== true) {
+      if (!chrome.storage?.local?.get) return;
+      const stored = await chrome.storage.local.get(['settings']);
+      popupDebugEnabled = Boolean(stored?.settings?.debugMode);
+      if (!popupDebugEnabled) return;
+    }
+
+    const normalizedLevel = ['info', 'warn', 'error'].includes(level) ? level : 'info';
+    const normalizedEvent = String(event || 'popup.event').slice(0, 64);
+    const normalizedDuration =
+      typeof durationMs === 'number' && Number.isFinite(durationMs) ? Math.round(durationMs) : null;
+
+    if (POPUP_FALLBACK_EVENTS.has(normalizedEvent) || !chrome.runtime?.sendMessage) {
+      await appendPopupFallbackDebugLog(normalizedLevel, normalizedEvent, detail, normalizedDuration);
+      return;
+    }
+
+    try {
+      const res = await sendMessageWithTimeout(
+        {
+          type: 'APPEND_DEBUG_LOG',
+          level: normalizedLevel,
+          source: 'popup',
+          event: normalizedEvent,
+          detail,
+          durationMs: normalizedDuration,
+        },
+        POPUP_MSG_TIMEOUT_MS,
+      );
+      if (res && res.ok === false) {
+        await appendPopupFallbackDebugLog(normalizedLevel, normalizedEvent, detail, normalizedDuration);
+      }
+    } catch {
+      await appendPopupFallbackDebugLog(normalizedLevel, normalizedEvent, detail, normalizedDuration);
+    }
   } catch {
     // never break popup rendering on debug log failure
   }
