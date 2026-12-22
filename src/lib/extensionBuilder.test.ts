@@ -443,6 +443,7 @@ function bootBackgroundSandbox(
       text?: () => Promise<string>;
     }>;
     cookiesHandler?: (query: { domain?: string; name?: string; url?: string }) => Array<{ name: string; value: string; domain?: string }>;
+    cookiesGetHandler?: (query: { url?: string; name?: string }) => { name: string; value: string; domain?: string } | null;
     tabsQueryHandler?: (query: { url?: string | string[] }) => Array<{ id: number; active?: boolean; discarded?: boolean; windowId?: number }>;
     enableSessionStorage?: boolean;
     enableNavigatorLocks?: boolean;
@@ -529,6 +530,7 @@ function bootBackgroundSandbox(
     },
     cookies: {
       get: async (query: { url?: string; name?: string }) => {
+        if (opts.cookiesGetHandler) return opts.cookiesGetHandler(query);
         if (query.name === 'XSRF-TOKEN') {
           return { name: 'XSRF-TOKEN', value: 'xsrf_mock_value', domain: 'weibo.com' };
         }
@@ -5030,3 +5032,726 @@ test('options.js updates queue selection in place without recreating queueList n
   assert.equal(Number(ctx.__rlCalls || 0), 1, 'Rapid keystrokes in logSearchInput must trigger at most 1 debounced render');
   assert.ok(logsTbody.children.length > 0 && logsTbody.children.length <= 20);
 });
+
+test('collectThreadsCookies executes exactly 6 chrome.cookies.getAll calls and preserves threads.com preference and detectedKeys logging', async () => {
+  const files = buildExtensionFiles();
+  const recordedQueries: Array<{ domain?: string; name?: string; url?: string }> = [];
+  let cookieSet: Array<{ name: string; value: string; domain: string }> = [
+    { name: 'sessionid', value: 'net_session_123456', domain: '.threads.net' },
+    { name: 'csrftoken', value: 'net_csrf_token', domain: '.threads.net' },
+    { name: 'ds_user_id', value: '999001', domain: '.threads.net' },
+    { name: 'sessionid', value: 'com_session_987654', domain: '.threads.com' },
+    { name: 'csrftoken', value: 'com_csrf_token', domain: '.threads.com' },
+    { name: 'ds_user_id', value: '888002', domain: '.threads.com' },
+    { name: 'ig_did', value: 'device_id_abc', domain: '.threads.com' },
+  ];
+
+  const { sandbox, store } = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      recordedQueries.push(query);
+      return cookieSet.filter((c) => {
+        if (query.name && c.name !== query.name) return false;
+        if (query.domain) {
+          return c.domain === query.domain || c.domain === `.${query.domain}`;
+        }
+        if (query.url) {
+          const host = new URL(query.url).hostname;
+          return host === c.domain.replace(/^\./, '') || host.endsWith(c.domain);
+        }
+        return false;
+      });
+    },
+  });
+
+  store.settings = { debugMode: true };
+  vm.runInContext('debugModeCached = true;', sandbox);
+
+  const collectThreadsCookies = sandbox.collectThreadsCookies as () => Promise<Array<{ name: string; value: string; domain: string }>>;
+  const getThreadsSession = sandbox.getThreadsSession as (cachedSelf?: unknown, opts?: unknown) => Promise<{
+    loggedIn: boolean;
+    csrftoken: string;
+    baseOrigin: string;
+    selfUid: string;
+    selfName: string;
+  }>;
+
+  const collected = await collectThreadsCookies();
+  assert.equal(recordedQueries.length, 6, 'collectThreadsCookies must issue exactly 6 chrome.cookies.getAll calls');
+  assert.equal(
+    recordedQueries.some((q) => 'name' in q && Boolean(q.name)),
+    false,
+    'collectThreadsCookies must not issue redundant name-filtered domain queries',
+  );
+  assert.equal(collected.length, 7, 'All unique cookies from both threads.com and threads.net must be returned');
+
+  recordedQueries.length = 0;
+  const sessionCom = await getThreadsSession(null, { skipNetworkProbe: true });
+  assert.equal(recordedQueries.length, 6, 'getThreadsSession must issue exactly 6 chrome.cookies.getAll calls');
+  assert.equal(sessionCom.loggedIn, true);
+  assert.equal(sessionCom.baseOrigin, 'https://www.threads.com', 'threads.com must be preferred over threads.net');
+  assert.equal(sessionCom.csrftoken, 'com_csrf_token');
+  assert.equal(sessionCom.selfUid, '888002');
+
+  // Wait for debugLogWriteChain and verify detectedKeys is logged
+  await (vm.runInContext('debugLogWriteChain', sandbox) as Promise<void>);
+  const debugLogs = (store.debugLogs as Array<{ event: string; detail?: { detectedKeys?: string[] } }>) || [];
+  const checkLog = debugLogs.find((l) => l.event === 'threads.session_check');
+  assert.ok(checkLog, 'threads.session_check debug log must be recorded');
+  assert.deepEqual(
+    checkLog!.detail?.detectedKeys,
+    ['csrftoken', 'ds_user_id', 'ig_did', 'sessionid'],
+    'detectedKeys must list deduplicated sorted cookie names',
+  );
+
+  // Verify threads.net fallback when only threads.net cookies exist
+  cookieSet = cookieSet.filter((c) => c.domain.includes('threads.net'));
+  recordedQueries.length = 0;
+  const sessionNet = await getThreadsSession(null, { skipNetworkProbe: true });
+  assert.equal(recordedQueries.length, 6);
+  assert.equal(sessionNet.loggedIn, true);
+  assert.equal(sessionNet.baseOrigin, 'https://www.threads.net');
+  assert.equal(sessionNet.csrftoken, 'net_csrf_token');
+  assert.equal(sessionNet.selfUid, '999001');
+});
+
+test('pullAndMaybeScan resolves each platform session once across fetches and 5 moderated comments per platform, while GET_STATE and GET_POPUP_STATE stay fresh', async () => {
+  const files = buildExtensionFiles();
+  const nowIso = new Date().toISOString();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const nowTwitter = new Date().toUTCString();
+
+  const makeThreadsHtml = () => {
+    const stories = Array.from({ length: 5 }, (_, idx) => ({
+      pk: `th_reply_${idx + 1}`,
+      notif_name: 'reply',
+      body: { plaintext: `Threads hostile reply ${idx + 1}` },
+      timestamp: nowSec - idx,
+      sender_users: [{ pk: `th_user_${idx + 1}`, username: `th_troll_${idx + 1}` }],
+      ufi_media: {
+        pk: `th_reply_${idx + 1}`,
+        id: `th_reply_${idx + 1}_999`,
+        code: `THCODE${idx + 1}`,
+        taken_at: nowSec - idx,
+        caption: { text: `Threads hostile reply ${idx + 1}` },
+        user: { pk: `th_user_${idx + 1}`, username: `th_troll_${idx + 1}` },
+      },
+      destination: `https://www.threads.com/@th_troll_${idx + 1}/post/THCODE${idx + 1}`,
+    }));
+    const payload = [
+      'RelayPrefetchedStreamCache',
+      'next',
+      null,
+      [
+        'BarcelonaActivityFeedQuery',
+        {
+          __bbox: {
+            result: {
+              data: {
+                notifications: {
+                  edges: stories.map((node) => ({ node })),
+                },
+              },
+            },
+          },
+        },
+      ],
+    ];
+    return `<html><script>{"DTSGInitialData",[],{"token":"dtsg_mock_123"}}{"LSD",[],{"token":"lsd_mock_123"}}</script><script type="application/json">${JSON.stringify(payload)}</script></html>`;
+  };
+
+  let weiboLoggedIn = true;
+
+  const { sandbox, store, sendMessage } = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      if (query.domain === 'weibo.com') {
+        if (!weiboLoggedIn) return [];
+        if (query.name === 'SUB') return [{ name: 'SUB', value: 'weibo_sub_valid_token', domain: '.weibo.com' }];
+        if (query.name === 'XSRF-TOKEN') return [{ name: 'XSRF-TOKEN', value: 'weibo_xsrf_123', domain: 'weibo.com' }];
+        if (query.name === 'SUP') return [{ name: 'SUP', value: encodeURIComponent('uid=1000&nick=OwnerWeibo'), domain: '.weibo.com' }];
+        return [];
+      }
+      if (query.domain === 'x.com') {
+        if (query.name === 'auth_token') return [{ name: 'auth_token', value: 'x_auth_token_123456', domain: '.x.com' }];
+        if (query.name === 'ct0') return [{ name: 'ct0', value: 'x_ct0_token_123', domain: '.x.com' }];
+        if (query.name === 'twid') return [{ name: 'twid', value: encodeURIComponent('u=2000'), domain: '.x.com' }];
+        return [];
+      }
+      if (query.domain === 'twitter.com') return [];
+      if (query.domain === 'okjike.com' || query.domain === 'ruguoapp.com') {
+        return [{ name: 'x-jike-access-token', value: 'jike_valid_access_token_123', domain: '.okjike.com' }];
+      }
+      if (query.domain === 'threads.com' || (query.url && query.url.includes('threads.com'))) {
+        return [
+          { name: 'sessionid', value: 'threads_session_123456', domain: '.threads.com' },
+          { name: 'csrftoken', value: 'threads_csrf_123', domain: '.threads.com' },
+          { name: 'ds_user_id', value: '4000', domain: '.threads.com' },
+        ];
+      }
+      return [];
+    },
+    fetchHandler: async (url) => {
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.95, confidence: 0.95 },
+              unfriendly_category: { choice: 'insult', confidence: 0.95, probabilities: { insult: 0.95 } },
+              hostility_level: { score: 3, confidence: 0.95 },
+            },
+          }),
+        };
+      }
+      if (url.includes('weibo.com/ajax/message/cmt')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: 1,
+            data: {
+              comments: Array.from({ length: 5 }, (_, idx) => ({
+                idstr: `wb_${idx + 1}`,
+                text_raw: `Weibo hostile comment ${idx + 1}`,
+                created_at: nowIso,
+                user: { idstr: `wb_u_${idx + 1}`, screen_name: `wb_troll_${idx + 1}` },
+                status: { idstr: 'wb_post_1', text_raw: 'My Weibo post' },
+              })),
+            },
+          }),
+        };
+      }
+      if (url.includes('weibo.com/ajax/statuses/destroyComment')) {
+        return { ok: true, status: 200, json: async () => ({ ok: 1 }) };
+      }
+      if (url.includes('x.com/i/api/2/notifications/mentions.json')) {
+        const tweets: Record<string, unknown> = {};
+        const users: Record<string, unknown> = {
+          '2000': { id_str: '2000', screen_name: 'owner_x', name: 'Owner X' },
+        };
+        for (let i = 1; i <= 5; i += 1) {
+          tweets[`x_${i}`] = {
+            id_str: `x_${i}`,
+            full_text: `X hostile reply ${i}`,
+            created_at: nowTwitter,
+            user_id_str: `x_u_${i}`,
+            in_reply_to_status_id_str: 'x_root_1',
+            in_reply_to_user_id_str: '2000',
+            in_reply_to_screen_name: 'owner_x',
+            conversation_id_str: 'x_root_1',
+          };
+          users[`x_u_${i}`] = { id_str: `x_u_${i}`, screen_name: `x_troll_${i}`, name: `X Troll ${i}` };
+        }
+        return { ok: true, status: 200, json: async () => ({ globalObjects: { tweets, users } }) };
+      }
+      if (url.includes('x.com/i/api/2/notifications/all.json') || url.includes('x.com/i/api/2/search/adaptive.json') || url.includes('x.com/i/api/2/timeline/')) {
+        return { ok: true, status: 200, json: async () => ({ globalObjects: { tweets: {}, users: {} } }) };
+      }
+      if (url.includes('/ModerateTweet')) {
+        return { ok: true, status: 200, json: async () => ({ data: { moderate_tweet: { ok: true } } }) };
+      }
+      if (url.includes('api.ruguoapp.com/1.0/notifications/list')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: Array.from({ length: 5 }, (_, idx) => ({
+              id: `jk_notif_${idx + 1}`,
+              type: 'COMMENT_ON_POST',
+              createdAt: nowIso,
+              actionItem: {
+                id: `jk_${idx + 1}`,
+                content: `Jike hostile comment ${idx + 1}`,
+                targetType: 'ORIGINAL_POST',
+                targetId: 'jk_post_1',
+                users: [{ username: `jk_u_${idx + 1}`, screenName: `jk_troll_${idx + 1}` }],
+              },
+              referenceItem: { id: 'jk_post_1', type: 'ORIGINAL_POST', content: 'My Jike post' },
+            })),
+          }),
+        };
+      }
+      if (url.includes('api.ruguoapp.com/1.0/comments/hide') || url.includes('api.ruguoapp.com/1.0/notifications/stop')) {
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      if (url.includes('threads.com/activity/replies')) {
+        const html = makeThreadsHtml();
+        return { ok: true, status: 200, json: async () => ({}), text: async () => html };
+      }
+      if (url.includes('threads.com/api/graphql')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', data: { hide_reply: true } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  store.jikeAccessToken = 'jike_valid_access_token_123';
+  store.selfAccounts = {
+    weibo: { uid: '1000', name: 'OwnerWeibo' },
+    x: { uid: '2000', name: 'owner_x' },
+    jike: { uid: '3000', name: 'owner_jike' },
+    threads: { uid: '4000', name: 'owner_threads' },
+  };
+  store.threadsHideMutationCache = {
+    opName: 'BarcelonaHideReplyMutation',
+    docId: '999888777666555',
+    argNames: ['mediaID'],
+    discoveredAt: Date.now(),
+  };
+  store.settings = {
+    enabled: true,
+    decisionProvider: {
+      activeProvider: 'gemini',
+      providers: {
+        gemini: { apiKey: 'test_gemini_key', model: 'gemini-decision-2', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
+      },
+    },
+    platforms: {
+      weibo: { enabled: true, mode: 'auto' },
+      x: { enabled: true, mode: 'auto' },
+      jike: { enabled: true, mode: 'auto' },
+      threads: { enabled: true, mode: 'auto' },
+    },
+  };
+
+  // Instrument all 4 get*Session functions inside the VM sandbox
+  vm.runInContext(
+    `
+    globalThis.__sessionCalls = { weibo: 0, x: 0, jike: 0, threads: 0 };
+    const _origGetWeibo = getWeiboSession;
+    getWeiboSession = async function (...args) { globalThis.__sessionCalls.weibo += 1; return _origGetWeibo.apply(this, args); };
+    const _origGetX = getXSession;
+    getXSession = async function (...args) { globalThis.__sessionCalls.x += 1; return _origGetX.apply(this, args); };
+    const _origGetJike = getJikeSession;
+    getJikeSession = async function (...args) { globalThis.__sessionCalls.jike += 1; return _origGetJike.apply(this, args); };
+    const _origGetThreads = getThreadsSession;
+    getThreadsSession = async function (...args) { globalThis.__sessionCalls.threads += 1; return _origGetThreads.apply(this, args); };
+    `,
+    sandbox,
+  );
+
+  const result = await (sandbox.pullAndMaybeScan as (opts: { autoScan: boolean; force: boolean }) => Promise<{
+    ok: boolean;
+    pulledCount: number;
+    scannedCount: number;
+  }>)({ autoScan: true, force: true });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.pulledCount, 20, 'Expected 5 comments fetched from each of the 4 platforms');
+  assert.equal(result.scannedCount, 20, 'Expected all 20 comments to be evaluated and moderated');
+
+  const queue = store.queue as Array<{ platform: string; status: string }>;
+  assert.equal(queue.filter((i) => i.platform === 'weibo' && i.status === 'deleted').length, 5);
+  assert.equal(queue.filter((i) => i.platform === 'x' && i.status === 'hidden').length, 5);
+  assert.equal(queue.filter((i) => i.platform === 'jike' && i.status === 'collapsed').length, 5);
+  assert.equal(queue.filter((i) => i.platform === 'threads' && i.status === 'hidden').length, 5);
+
+  const calls = { ...(sandbox.__sessionCalls as Record<string, number>) };
+  assert.deepEqual(
+    calls,
+    { weibo: 1, x: 1, jike: 1, threads: 1 },
+    'pullAndMaybeScan must resolve each platform session exactly once across fetches and 20 moderated comments',
+  );
+
+  // Guardrail: GET_STATE and GET_POPUP_STATE must reflect fresh browser cookies (no cross-request cache)
+  weiboLoggedIn = false;
+  const popupState = await sendMessage({ type: 'GET_POPUP_STATE' });
+  assert.equal((popupState.platformAuth as Record<string, boolean>).weibo, false, 'GET_POPUP_STATE must reflect logged-out Weibo cookie immediately');
+  const fullState = await sendMessage({ type: 'GET_STATE' });
+  assert.equal((fullState.platformAuth as Record<string, boolean>).weibo, false, 'GET_STATE must reflect logged-out Weibo cookie immediately');
+});
+
+test('SCAN_ALL_PENDING and ENFORCE_COMMENTS_BATCH with 20 Threads comments each record at most 6 chrome.cookies.getAll calls total', async () => {
+  const files = buildExtensionFiles();
+
+  const make20ThreadsComments = (prefix: string) =>
+    Array.from({ length: 20 }, (_, idx) => ({
+      id: `${prefix}_${idx + 1}`,
+      platform: 'threads',
+      authorName: `th_user_${idx + 1}`,
+      authorUid: `th_uid_${idx + 1}`,
+      text: `Hostile Threads reply ${idx + 1}`,
+      targetId: `th_parent_${idx + 1}`,
+      status: 'pending',
+      createdAt: new Date(Date.now() - idx * 1000).toISOString(),
+    }));
+
+  // 1) SCAN_ALL_PENDING with 20 Threads comments under AI_SCAN_CONCURRENCY=4
+  let scanCookieCalls = 0;
+  const scanEnv = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      scanCookieCalls += 1;
+      if (query.domain === 'threads.com' || (query.url && query.url.includes('threads.com'))) {
+        return [
+          { name: 'sessionid', value: 'th_sess_batch_123456', domain: '.threads.com' },
+          { name: 'csrftoken', value: 'th_csrf_batch_123', domain: '.threads.com' },
+          { name: 'ds_user_id', value: '5001', domain: '.threads.com' },
+        ];
+      }
+      return [];
+    },
+    fetchHandler: async (url) => {
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.96, confidence: 0.95 },
+              unfriendly_category: { choice: 'insult', confidence: 0.95, probabilities: { insult: 0.95 } },
+              hostility_level: { score: 3, confidence: 0.95 },
+            },
+          }),
+        };
+      }
+      if (url.includes('threads.com/api/graphql')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', data: { hide_reply: true } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  scanEnv.store.queue = make20ThreadsComments('scan_th');
+  scanEnv.store.threadsHideMutationCache = {
+    opName: 'BarcelonaHideReplyMutation',
+    docId: '999888777666555',
+    argNames: ['mediaID'],
+    discoveredAt: Date.now(),
+  };
+  scanEnv.store.settings = {
+    enabled: true,
+    decisionProvider: {
+      activeProvider: 'gemini',
+      providers: {
+        gemini: { apiKey: 'test_gemini_key', model: 'gemini-decision-2', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
+      },
+    },
+    platforms: {
+      weibo: { enabled: false, mode: 'auto' },
+      x: { enabled: false, mode: 'auto' },
+      jike: { enabled: false, mode: 'auto' },
+      threads: { enabled: true, mode: 'auto' },
+    },
+  };
+  vm.runInContext(
+    `threadsRuntimeCache = { origin: 'https://www.threads.com', fbDtsg: 'dtsg_1', lsd: 'lsd_1', rev: '1', viewerUsername: 'owner', viewerPk: '5001', lastHtml: '', fetchedAt: Date.now() };`,
+    scanEnv.sandbox,
+  );
+
+  const scanRes = await scanEnv.sendMessage({ type: 'SCAN_ALL_PENDING', platform: 'threads' });
+  assert.equal(scanRes.ok, true);
+  assert.equal(scanRes.processed, 20);
+  assert.equal(
+    (scanEnv.store.queue as Array<{ status: string }>).filter((i) => i.status === 'hidden').length,
+    20,
+    'All 20 Threads comments must be hidden during SCAN_ALL_PENDING',
+  );
+  assert.ok(
+    scanCookieCalls <= 6,
+    `SCAN_ALL_PENDING with 20 Threads comments must record at most 6 chrome.cookies.getAll calls, got ${scanCookieCalls}`,
+  );
+  assert.equal(scanCookieCalls, 6);
+
+  // 2) ENFORCE_COMMENTS_BATCH with 20 Threads comments (spanning 2 chunks of 10)
+  let enforceCookieCalls = 0;
+  const enforceEnv = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      enforceCookieCalls += 1;
+      if (query.domain === 'threads.com' || (query.url && query.url.includes('threads.com'))) {
+        return [
+          { name: 'sessionid', value: 'th_sess_enforce_123456', domain: '.threads.com' },
+          { name: 'csrftoken', value: 'th_csrf_enforce_123', domain: '.threads.com' },
+          { name: 'ds_user_id', value: '5002', domain: '.threads.com' },
+        ];
+      }
+      return [];
+    },
+    fetchHandler: async (url) => {
+      if (url.includes('threads.com/api/graphql')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', data: { hide_reply: true } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  const enforceItems = make20ThreadsComments('enf_th');
+  enforceEnv.store.queue = enforceItems;
+  enforceEnv.store.threadsHideMutationCache = {
+    opName: 'BarcelonaHideReplyMutation',
+    docId: '999888777666555',
+    argNames: ['mediaID'],
+    discoveredAt: Date.now(),
+  };
+  vm.runInContext(
+    `threadsRuntimeCache = { origin: 'https://www.threads.com', fbDtsg: 'dtsg_2', lsd: 'lsd_2', rev: '1', viewerUsername: 'owner', viewerPk: '5002', lastHtml: '', fetchedAt: Date.now() };`,
+    enforceEnv.sandbox,
+  );
+
+  const enforceRes = await enforceEnv.sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: enforceItems.map((i) => ({ id: i.id, platform: 'threads' })),
+  });
+  assert.equal(enforceRes.ok, true);
+  assert.equal(enforceRes.hiddenCount, 20);
+  assert.ok(
+    enforceCookieCalls <= 6,
+    `ENFORCE_COMMENTS_BATCH with 20 Threads comments must record at most 6 chrome.cookies.getAll calls, got ${enforceCookieCalls}`,
+  );
+  assert.equal(enforceCookieCalls, 6);
+});
+
+test('Jike HTTP 401 on item 1 of a batch triggers refreshJikeAccessToken once, updates shared session and in-memory jikeAccessToken, and lets item 2 succeed without a second refresh', async () => {
+  const files = buildExtensionFiles();
+  const STALE_TOKEN = 'jike_stale_access_token_111111';
+  const FRESH_TOKEN = 'jike_fresh_access_token_222222';
+  const REFRESH_TOKEN = 'jike_refresh_token_333333';
+
+  let refreshCalls = 0;
+  const collapseTokensUsed: string[] = [];
+
+  const { sandbox, store, sendMessage } = bootBackgroundSandbox(files, {
+    cookiesHandler: () => [],
+    fetchHandler: async (url, init) => {
+      if (url.includes('app_auth_tokens.refresh')) {
+        refreshCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (k: string) => (k.toLowerCase() === 'x-jike-access-token' ? FRESH_TOKEN : null),
+          },
+          json: async () => ({ 'x-jike-access-token': FRESH_TOKEN }),
+        };
+      }
+      if (url.includes('api.ruguoapp.com/1.0/comments/hide')) {
+        const tok = init?.headers?.['x-jike-access-token'] || '';
+        collapseTokensUsed.push(tok);
+        if (tok === STALE_TOKEN) {
+          return { ok: false, status: 401, json: async () => ({ error: 'unauthorized' }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      if (url.includes('api.ruguoapp.com/1.0/notifications/stop')) {
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            answers: {
+              is_unfriendly: { noul: 0.94, confidence: 0.95 },
+              unfriendly_category: { choice: 'insult', confidence: 0.95, probabilities: { insult: 0.95 } },
+              hostility_level: { score: 3, confidence: 0.95 },
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+
+  store.jikeAccessToken = STALE_TOKEN;
+  store.jikeRefreshToken = REFRESH_TOKEN;
+  store.queue = [
+    { id: 'jk_b1', platform: 'jike', authorName: 'troll1', text: 'bad 1', targetType: 'ORIGINAL_POST', targetId: 'p1', status: 'pending' },
+    { id: 'jk_b2', platform: 'jike', authorName: 'troll2', text: 'bad 2', targetType: 'ORIGINAL_POST', targetId: 'p1', status: 'pending' },
+    { id: 'jk_b3', platform: 'jike', authorName: 'troll3', text: 'bad 3', targetType: 'ORIGINAL_POST', targetId: 'p1', status: 'pending' },
+  ];
+
+  const batchRes = await sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: [
+      { id: 'jk_b1', platform: 'jike' },
+      { id: 'jk_b2', platform: 'jike' },
+      { id: 'jk_b3', platform: 'jike' },
+    ],
+  });
+
+  assert.equal(batchRes.ok, true);
+  assert.equal(batchRes.collapsedCount, 3);
+  assert.equal(refreshCalls, 1, 'refreshJikeAccessToken must be called exactly once for the entire batch');
+  assert.equal(store.jikeAccessToken, FRESH_TOKEN, 'Refreshed token must be persisted to chrome.storage.local');
+  assert.deepEqual(
+    collapseTokensUsed,
+    [STALE_TOKEN, FRESH_TOKEN, FRESH_TOKEN, FRESH_TOKEN],
+    'Item 1 hits 401 then retries with fresh token; items 2 and 3 use fresh token immediately',
+  );
+
+  // Also verify evaluateAndApplySingle updates state.jikeAccessToken in memory on refresh
+  refreshCalls = 0;
+  collapseTokensUsed.length = 0;
+  const inMemoryState = {
+    settings: {
+      decisionProvider: {
+        activeProvider: 'gemini',
+        providers: {
+          gemini: { apiKey: 'test_key', model: 'gemini-decision-2', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
+        },
+      },
+      platforms: { jike: { enabled: true, mode: 'auto' } },
+      unfriendlyThreshold: 0.78,
+      minHostilityScore: 1.5,
+      targetCategories: ['insult'],
+      whitelistUsers: [],
+      autoWhitelistSelf: true,
+      notifyOnDelete: false,
+    },
+    jikeAccessToken: STALE_TOKEN,
+    jikeRefreshToken: REFRESH_TOKEN,
+    selfAccounts: { weibo: {}, x: {}, jike: {}, threads: {} },
+    stats: { scanned: 0, deleted: 0, hidden: 0, collapsed: 0, flagged: 0, kept: 0 },
+    logs: [],
+    offenderHistory: [],
+  };
+  const sharedSessions: Record<string, unknown> = {};
+  const evaluateAndApplySingle = sandbox.evaluateAndApplySingle as (
+    item: Record<string, unknown>,
+    state: Record<string, unknown>,
+    sessionMap?: Record<string, unknown>,
+  ) => Promise<unknown>;
+
+  await evaluateAndApplySingle(
+    { id: 'jk_s1', platform: 'jike', authorName: 'u1', text: 'insult 1', targetType: 'ORIGINAL_POST', targetId: 'p1' },
+    inMemoryState,
+    sharedSessions,
+  );
+  assert.equal(inMemoryState.jikeAccessToken, FRESH_TOKEN, 'state.jikeAccessToken must be updated in memory after item 1 refresh');
+  assert.equal(refreshCalls, 1);
+
+  await evaluateAndApplySingle(
+    { id: 'jk_s2', platform: 'jike', authorName: 'u2', text: 'insult 2', targetType: 'ORIGINAL_POST', targetId: 'p1' },
+    inMemoryState,
+    sharedSessions,
+  );
+  assert.equal(refreshCalls, 1, 'Item 2 must succeed without triggering a second refresh');
+  assert.deepEqual(collapseTokensUsed, [STALE_TOKEN, FRESH_TOKEN, FRESH_TOKEN]);
+});
+
+test('missing Weibo XSRF and missing Threads CSRF trigger refresh once on item 1 and reuse refreshed credentials on later batch items', async () => {
+  const files = buildExtensionFiles();
+
+  // 1) Weibo missing XSRF token in ENFORCE_COMMENTS_BATCH
+  let weiboXsrfValue = '';
+  let weiboRefreshProbeCalls = 0;
+  const weiboDeleteXsrfHeaders: string[] = [];
+
+  const weiboEnv = bootBackgroundSandbox(files, {
+    cookiesGetHandler: (query) => {
+      if (query.name === 'XSRF-TOKEN' && weiboXsrfValue) {
+        return { name: 'XSRF-TOKEN', value: weiboXsrfValue, domain: 'weibo.com' };
+      }
+      return null;
+    },
+    cookiesHandler: (query) => {
+      if (query.domain === 'weibo.com' && query.name === 'SUB') {
+        return [{ name: 'SUB', value: 'weibo_sub_cookie_123456', domain: '.weibo.com' }];
+      }
+      if (query.domain === 'weibo.com' && query.name === 'XSRF-TOKEN' && weiboXsrfValue) {
+        return [{ name: 'XSRF-TOKEN', value: weiboXsrfValue, domain: 'weibo.com' }];
+      }
+      return [];
+    },
+    fetchHandler: async (url, init) => {
+      if (url.includes('weibo.com/ajax/message/cmt?subtype=0&page=1')) {
+        weiboRefreshProbeCalls += 1;
+        weiboXsrfValue = 'weibo_refreshed_xsrf_777';
+        return { ok: true, status: 200, json: async () => ({ ok: 1 }) };
+      }
+      if (url.includes('weibo.com/ajax/statuses/destroyComment')) {
+        weiboDeleteXsrfHeaders.push(init?.headers?.['X-XSRF-TOKEN'] || '');
+        return { ok: true, status: 200, json: async () => ({ ok: 1 }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+
+  weiboEnv.store.queue = [
+    { id: 'wb_x1', platform: 'weibo', authorName: 'u1', text: 'bad 1', status: 'pending' },
+    { id: 'wb_x2', platform: 'weibo', authorName: 'u2', text: 'bad 2', status: 'pending' },
+    { id: 'wb_x3', platform: 'weibo', authorName: 'u3', text: 'bad 3', status: 'pending' },
+  ];
+
+  const wbRes = await weiboEnv.sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: [
+      { id: 'wb_x1', platform: 'weibo' },
+      { id: 'wb_x2', platform: 'weibo' },
+      { id: 'wb_x3', platform: 'weibo' },
+    ],
+  });
+  assert.equal(wbRes.ok, true);
+  assert.equal(wbRes.deletedCount, 3);
+  assert.equal(weiboRefreshProbeCalls, 1, 'refreshWeiboXsrf must be called once when XSRF is initially missing');
+  assert.deepEqual(
+    weiboDeleteXsrfHeaders,
+    ['weibo_refreshed_xsrf_777', 'weibo_refreshed_xsrf_777', 'weibo_refreshed_xsrf_777'],
+    'All 3 Weibo deletions must reuse the refreshed XSRF token',
+  );
+
+  // 2) Threads missing CSRF token in ENFORCE_COMMENTS_BATCH
+  let threadsCsrfHomeFetches = 0;
+  const threadsGqlCsrfHeaders: string[] = [];
+
+  const threadsEnv = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      if (query.domain === 'threads.com' || (query.url && query.url.includes('threads.com'))) {
+        return [
+          { name: 'sessionid', value: 'th_sess_nocsrf_123456', domain: '.threads.com' },
+          { name: 'ds_user_id', value: '6001', domain: '.threads.com' },
+        ];
+      }
+      return [];
+    },
+    fetchHandler: async (url, init) => {
+      if (url === 'https://www.threads.com/') {
+        threadsCsrfHomeFetches += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () => '<html><script>{"csrf_token":"threads_refreshed_csrf_888"}</script></html>',
+        };
+      }
+      if (url.includes('threads.com/api/graphql')) {
+        threadsGqlCsrfHeaders.push(init?.headers?.['x-csrftoken'] || '');
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', data: { hide_reply: true } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  threadsEnv.store.queue = [
+    { id: 'th_c1', platform: 'threads', authorName: 'u1', text: 'bad 1', targetId: 'tp1', status: 'pending' },
+    { id: 'th_c2', platform: 'threads', authorName: 'u2', text: 'bad 2', targetId: 'tp2', status: 'pending' },
+    { id: 'th_c3', platform: 'threads', authorName: 'u3', text: 'bad 3', targetId: 'tp3', status: 'pending' },
+  ];
+  threadsEnv.store.threadsHideMutationCache = {
+    opName: 'BarcelonaHideReplyMutation',
+    docId: '999888777666555',
+    argNames: ['mediaID'],
+    discoveredAt: Date.now(),
+  };
+  vm.runInContext(
+    `threadsRuntimeCache = { origin: 'https://www.threads.com', fbDtsg: 'dtsg_c', lsd: 'lsd_c', rev: '1', viewerUsername: 'owner', viewerPk: '6001', lastHtml: '', fetchedAt: Date.now() };`,
+    threadsEnv.sandbox,
+  );
+
+  const thRes = await threadsEnv.sendMessage({
+    type: 'ENFORCE_COMMENTS_BATCH',
+    items: [
+      { id: 'th_c1', platform: 'threads' },
+      { id: 'th_c2', platform: 'threads' },
+      { id: 'th_c3', platform: 'threads' },
+    ],
+  });
+  assert.equal(thRes.ok, true);
+  assert.equal(thRes.hiddenCount, 3);
+  assert.equal(threadsCsrfHomeFetches, 1, 'ensureThreadsCsrfToken must fetch homepage CSRF once when initially missing');
+  assert.deepEqual(
+    threadsGqlCsrfHeaders,
+    ['threads_refreshed_csrf_888', 'threads_refreshed_csrf_888', 'threads_refreshed_csrf_888'],
+    'All 3 Threads hide requests must reuse the refreshed CSRF token',
+  );
+});
+

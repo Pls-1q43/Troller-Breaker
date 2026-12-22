@@ -1027,25 +1027,46 @@ async function getWeiboSession() {
   return { loggedIn: Boolean(sub), xsrf, selfUid: self.uid, selfName: self.name };
 }
 
-async function refreshWeiboXsrf() {
-  try {
-    await ensurePlatformHeaderRules();
-    await fetchWithTimeout(
-      'https://weibo.com/ajax/message/cmt?subtype=0&page=1',
-      {
-        credentials: 'include',
-        headers: {
-          Accept: 'application/json, text/plain, */*',
-          'X-Requested-With': 'XMLHttpRequest',
+const sessionResolveInflight = new WeakMap();
+const weiboXsrfRefreshInflight = new WeakMap();
+const threadsCsrfRefreshInflight = new WeakMap();
+const jikeTokenRefreshInflight = new WeakMap();
+
+async function refreshWeiboXsrf(session = null) {
+  const run = async () => {
+    try {
+      await ensurePlatformHeaderRules();
+      await fetchWithTimeout(
+        'https://weibo.com/ajax/message/cmt?subtype=0&page=1',
+        {
+          credentials: 'include',
+          headers: {
+            Accept: 'application/json, text/plain, */*',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
         },
-      },
-      6000,
-    );
-  } catch {
-    // ignore refresh probe error
+        6000,
+      );
+    } catch {
+      // ignore refresh probe error
+    }
+    const refreshed = await getWeiboSession();
+    const nextXsrf = refreshed.xsrf || '';
+    if (session && typeof session === 'object' && nextXsrf) {
+      session.xsrf = nextXsrf;
+    }
+    return nextXsrf;
+  };
+  if (session && typeof session === 'object') {
+    const existing = weiboXsrfRefreshInflight.get(session);
+    if (existing) return existing;
+    const p = run().finally(() => {
+      weiboXsrfRefreshInflight.delete(session);
+    });
+    weiboXsrfRefreshInflight.set(session, p);
+    return p;
   }
-  const refreshed = await getWeiboSession();
-  return refreshed.xsrf || '';
+  return run();
 }
 
 function isWeiboDeleteSuccess(data) {
@@ -1130,12 +1151,6 @@ async function collectThreadsCookies() {
     { url: 'https://threads.net/' },
     { domain: 'threads.com' },
     { domain: 'threads.net' },
-    { domain: 'threads.com', name: 'sessionid' },
-    { domain: 'threads.com', name: 'csrftoken' },
-    { domain: 'threads.com', name: 'ds_user_id' },
-    { domain: 'threads.net', name: 'sessionid' },
-    { domain: 'threads.net', name: 'csrftoken' },
-    { domain: 'threads.net', name: 'ds_user_id' },
   ];
   const batches = await Promise.all(
     queries.map((q) => chrome.cookies.getAll(q).catch(() => [])),
@@ -1203,21 +1218,77 @@ async function getThreadsSession(cachedSelf, opts = {}) {
 }
 
 async function ensureThreadsCsrfToken(session) {
-  if (session.csrftoken) return session.csrftoken;
-  const origin = session.baseOrigin || 'https://www.threads.com';
-  try {
-    const res = await fetch(\`\${origin}/\`, {
-      method: 'GET',
-      credentials: 'include',
+  if (session?.csrftoken) return session.csrftoken;
+  const run = async () => {
+    if (session?.csrftoken) return session.csrftoken;
+    const origin = session?.baseOrigin || 'https://www.threads.com';
+    try {
+      const res = await fetch(\`\${origin}/\`, {
+        method: 'GET',
+        credentials: 'include',
+      });
+      const html = await res.text().catch(() => '');
+      const m = html.match(/"csrf_token"\\s*:\\s*"([^"]+)"/);
+      if (m && m[1]) {
+        if (session && typeof session === 'object') {
+          session.csrftoken = m[1];
+        }
+        return m[1];
+      }
+    } catch {
+      // fall through to re-check cookies
+    }
+    const refreshed = await getThreadsSession(null, { skipNetworkProbe: true });
+    const nextCsrf = refreshed.csrftoken || '';
+    if (session && typeof session === 'object' && nextCsrf) {
+      session.csrftoken = nextCsrf;
+    }
+    return nextCsrf;
+  };
+  if (session && typeof session === 'object') {
+    const existing = threadsCsrfRefreshInflight.get(session);
+    if (existing) return existing;
+    const p = run().finally(() => {
+      threadsCsrfRefreshInflight.delete(session);
     });
-    const html = await res.text().catch(() => '');
-    const m = html.match(/"csrf_token"\\s*:\\s*"([^"]+)"/);
-    if (m && m[1]) return m[1];
-  } catch {
-    // fall through to re-check cookies
+    threadsCsrfRefreshInflight.set(session, p);
+    return p;
   }
-  const refreshed = await getThreadsSession(null, { skipNetworkProbe: true });
-  return refreshed.csrftoken || '';
+  return run();
+}
+
+async function resolveBatchSession(sessionMap, platform, opts = {}) {
+  if (!sessionMap || typeof sessionMap !== 'object') return null;
+  if (sessionMap[platform]) return sessionMap[platform];
+
+  let inflightByPlatform = sessionResolveInflight.get(sessionMap);
+  if (!inflightByPlatform) {
+    inflightByPlatform = {};
+    sessionResolveInflight.set(sessionMap, inflightByPlatform);
+  }
+  if (inflightByPlatform[platform]) {
+    return inflightByPlatform[platform];
+  }
+
+  const resolvePromise = (async () => {
+    let resolved;
+    if (platform === 'x') {
+      resolved = await getXSession(opts.cachedSelf?.x);
+    } else if (platform === 'jike') {
+      resolved = await getJikeSession(opts.cachedJikeToken, opts.cachedSelf?.jike, { skipNetworkProbe: true });
+    } else if (platform === 'threads') {
+      resolved = await getThreadsSession(opts.cachedSelf?.threads, { skipNetworkProbe: true });
+    } else {
+      resolved = await getWeiboSession();
+    }
+    sessionMap[platform] = resolved;
+    return resolved;
+  })().finally(() => {
+    delete inflightByPlatform[platform];
+  });
+
+  inflightByPlatform[platform] = resolvePromise;
+  return resolvePromise;
 }
 
 async function getAllPlatformAuth(cachedJikeToken, cachedSelfAccounts, opts = {}) {
@@ -1309,8 +1380,8 @@ async function getAllPlatformAuth(cachedJikeToken, cachedSelfAccounts, opts = {}
 
 // ==================== 微博：拉取收评 & 删除 ====================
 
-async function fetchWeiboReceivedComments(windowHours) {
-  const session = await getWeiboSession();
+async function fetchWeiboReceivedComments(windowHours, preResolvedSession = null) {
+  const session = preResolvedSession || (await getWeiboSession());
   if (!session.loggedIn) {
     throw new Error('微博未登录（未检测到 weibo.com 的 SUB Cookie）');
   }
@@ -1385,15 +1456,15 @@ async function fetchWeiboReceivedComments(windowHours) {
   return items;
 }
 
-async function deleteWeiboComment(commentId) {
+async function deleteWeiboComment(commentId, preResolvedSession = null) {
   const startedAt = Date.now();
   const attempts = [];
   const cid = String(commentId);
 
-  const session = await getWeiboSession();
+  const session = preResolvedSession || (await getWeiboSession());
   let xsrf = session.xsrf;
   if (!xsrf && session.loggedIn) {
-    xsrf = await refreshWeiboXsrf();
+    xsrf = await refreshWeiboXsrf(session);
   }
   await ensurePlatformHeaderRules();
 
@@ -1839,8 +1910,8 @@ async function callXGraphQLQuery(opName, variables, headers) {
   }
 }
 
-async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf) {
-  const session = await getXSession(cachedSelf);
+async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf, preResolvedSession = null) {
+  const session = preResolvedSession || (await getXSession(cachedSelf));
   if (!session.loggedIn) {
     throw new Error('X 未登录（未检测到 x.com 的 auth_token / ct0 Cookie）');
   }
@@ -2232,8 +2303,8 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf) {
   return items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
-async function hideXReply(tweetId) {
-  const session = await getXSession();
+async function hideXReply(tweetId, preResolvedSession = null) {
+  const session = preResolvedSession || (await getXSession());
   if (!session.loggedIn) {
     throw new Error('X 未登录，无法执行 Hide reply');
   }
@@ -2286,90 +2357,120 @@ async function hideXReply(tweetId) {
 
 // ==================== 即刻：拉取收到的评论 & 折叠 + 不再通知 ====================
 
-async function refreshJikeAccessToken(staleToken, cachedRefreshToken = '') {
-  const startedAt = Date.now();
-  // 1) 检查 Cookie 中是否已有更新后的 access-token 或 refresh-token
-  const [c1, c2, storedTokens] = await Promise.all([
-    chrome.cookies.getAll({ domain: 'okjike.com' }),
-    chrome.cookies.getAll({ domain: 'ruguoapp.com' }),
-    cachedRefreshToken
-      ? Promise.resolve({ jikeRefreshToken: cachedRefreshToken })
-      : chrome.storage.local.get(['jikeRefreshToken']),
-  ]);
-  const allCookies = [...c1, ...c2];
-  const freshAccess = allCookies.find(
-    (c) => /access[-_]?token/i.test(c.name) && c.value && c.value.length > 10,
-  );
-  if (freshAccess) {
-    const decoded = decodeURIComponent(freshAccess.value);
-    if (decoded && decoded !== staleToken) {
-      await chrome.storage.local.set({ jikeAccessToken: decoded });
-      appendDebugLog('info', 'jike', 'jike.token_refresh', { via: 'cookie', ok: true }, Date.now() - startedAt);
-      return decoded;
+async function refreshJikeAccessToken(staleToken, cachedRefreshToken = '', session = null) {
+  if (session && typeof session === 'object') {
+    if (session.token && session.token !== staleToken) {
+      return session.token;
     }
+    const existing = jikeTokenRefreshInflight.get(session);
+    if (existing) return existing;
   }
 
-  const refreshCookie = allCookies.find(
-    (c) => /refresh[-_]?token/i.test(c.name) && c.value && c.value.length > 10,
-  );
-  const refreshCandidates = [];
-  if (storedTokens?.jikeRefreshToken && String(storedTokens.jikeRefreshToken).length > 10) {
-    refreshCandidates.push({ via: 'storage_refresh', value: String(storedTokens.jikeRefreshToken) });
-  }
-  if (refreshCookie) {
-    const decoded = decodeURIComponent(refreshCookie.value);
-    if (decoded && !refreshCandidates.some((c) => c.value === decoded)) {
-      refreshCandidates.push({ via: 'cookie_refresh', value: decoded });
-    }
-  }
-
-  for (const candidate of refreshCandidates) {
-    try {
-      await ensurePlatformHeaderRules();
-      const res = await fetchJsonWithTimeout(
-        JIKE_TOKEN_REFRESH_URL,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-jike-refresh-token': candidate.value,
-            platform: 'web',
-          },
-          body: '{}',
-        },
-        8000,
-      );
-      if (res.ok) {
-        const hdrToken = res.headers?.get?.('x-jike-access-token') || '';
-        const hdrRefresh = res.headers?.get?.('x-jike-refresh-token') || '';
-        const body = res.data;
-        const nextToken = String(hdrToken || body?.['x-jike-access-token'] || body?.accessToken || '').trim();
-        const nextRefresh = String(hdrRefresh || body?.['x-jike-refresh-token'] || body?.refreshToken || '').trim();
-        if (nextToken && nextToken.length > 10) {
-          const patch = { jikeAccessToken: nextToken };
-          if (nextRefresh && nextRefresh.length > 10) {
-            patch.jikeRefreshToken = nextRefresh;
-          }
-          await chrome.storage.local.set(patch);
-          appendDebugLog('info', 'jike', 'jike.token_refresh', { via: candidate.via, ok: true }, Date.now() - startedAt);
-          return nextToken;
+  const run = async () => {
+    const startedAt = Date.now();
+    // 1) 检查 Cookie 中是否已有更新后的 access-token 或 refresh-token
+    const [c1, c2, storedTokens] = await Promise.all([
+      chrome.cookies.getAll({ domain: 'okjike.com' }),
+      chrome.cookies.getAll({ domain: 'ruguoapp.com' }),
+      cachedRefreshToken
+        ? Promise.resolve({ jikeRefreshToken: cachedRefreshToken })
+        : chrome.storage.local.get(['jikeRefreshToken']),
+    ]);
+    const allCookies = [...c1, ...c2];
+    const freshAccess = allCookies.find(
+      (c) => /access[-_]?token/i.test(c.name) && c.value && c.value.length > 10,
+    );
+    if (freshAccess) {
+      const decoded = decodeURIComponent(freshAccess.value);
+      if (decoded && decoded !== staleToken) {
+        await chrome.storage.local.set({ jikeAccessToken: decoded });
+        if (session && typeof session === 'object') {
+          session.token = decoded;
+          session.loggedIn = true;
         }
+        appendDebugLog('info', 'jike', 'jike.token_refresh', { via: 'cookie', ok: true }, Date.now() - startedAt);
+        return decoded;
       }
-      appendDebugLog('warn', 'jike', 'jike.token_refresh', { via: candidate.via, ok: false, status: res.status }, Date.now() - startedAt);
-    } catch (err) {
-      appendDebugLog('warn', 'jike', 'jike.token_refresh', {
-        via: candidate.via,
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      }, Date.now() - startedAt);
     }
+
+    const refreshCookie = allCookies.find(
+      (c) => /refresh[-_]?token/i.test(c.name) && c.value && c.value.length > 10,
+    );
+    const refreshCandidates = [];
+    if (storedTokens?.jikeRefreshToken && String(storedTokens.jikeRefreshToken).length > 10) {
+      refreshCandidates.push({ via: 'storage_refresh', value: String(storedTokens.jikeRefreshToken) });
+    }
+    if (refreshCookie) {
+      const decoded = decodeURIComponent(refreshCookie.value);
+      if (decoded && !refreshCandidates.some((c) => c.value === decoded)) {
+        refreshCandidates.push({ via: 'cookie_refresh', value: decoded });
+      }
+    }
+
+    for (const candidate of refreshCandidates) {
+      try {
+        await ensurePlatformHeaderRules();
+        const res = await fetchJsonWithTimeout(
+          JIKE_TOKEN_REFRESH_URL,
+          {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-jike-refresh-token': candidate.value,
+              platform: 'web',
+            },
+            body: '{}',
+          },
+          8000,
+        );
+        if (res.ok) {
+          const hdrToken = res.headers?.get?.('x-jike-access-token') || '';
+          const hdrRefresh = res.headers?.get?.('x-jike-refresh-token') || '';
+          const body = res.data;
+          const nextToken = String(hdrToken || body?.['x-jike-access-token'] || body?.accessToken || '').trim();
+          const nextRefresh = String(hdrRefresh || body?.['x-jike-refresh-token'] || body?.refreshToken || '').trim();
+          if (nextToken && nextToken.length > 10) {
+            const patch = { jikeAccessToken: nextToken };
+            if (nextRefresh && nextRefresh.length > 10) {
+              patch.jikeRefreshToken = nextRefresh;
+            }
+            await chrome.storage.local.set(patch);
+            if (session && typeof session === 'object') {
+              session.token = nextToken;
+              session.loggedIn = true;
+              if (nextRefresh && nextRefresh.length > 10) {
+                session.refreshToken = nextRefresh;
+              }
+            }
+            appendDebugLog('info', 'jike', 'jike.token_refresh', { via: candidate.via, ok: true }, Date.now() - startedAt);
+            return nextToken;
+          }
+        }
+        appendDebugLog('warn', 'jike', 'jike.token_refresh', { via: candidate.via, ok: false, status: res.status }, Date.now() - startedAt);
+      } catch (err) {
+        appendDebugLog('warn', 'jike', 'jike.token_refresh', {
+          via: candidate.via,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        }, Date.now() - startedAt);
+      }
+    }
+    return '';
+  };
+
+  if (session && typeof session === 'object') {
+    const p = run().finally(() => {
+      jikeTokenRefreshInflight.delete(session);
+    });
+    jikeTokenRefreshInflight.set(session, p);
+    return p;
   }
-  return '';
+  return run();
 }
 
-async function fetchJikeReceivedComments(windowHours, cachedToken, cachedRefreshToken = '') {
-  const session = await getJikeSession(cachedToken);
+async function fetchJikeReceivedComments(windowHours, cachedToken, cachedRefreshToken = '', preResolvedSession = null) {
+  const session = preResolvedSession || (await getJikeSession(cachedToken));
   if (!session.loggedIn) {
     throw new Error('即刻未登录（请先在 Chrome 打开并登录 web.okjike.com）');
   }
@@ -2409,8 +2510,14 @@ async function fetchJikeReceivedComments(windowHours, cachedToken, cachedRefresh
   }
 
   if (!data && got401) {
-    const refreshedToken = await refreshJikeAccessToken(session.token, cachedRefreshToken);
+    const refreshedToken = await refreshJikeAccessToken(
+      session.token,
+      session.refreshToken || cachedRefreshToken,
+      session,
+    );
     if (refreshedToken) {
+      session.token = refreshedToken;
+      session.loggedIn = true;
       const retry = await fetchDirectWithToken(refreshedToken);
       if (retry.ok && retry.data) {
         data = retry.data;
@@ -2420,6 +2527,8 @@ async function fetchJikeReceivedComments(windowHours, cachedToken, cachedRefresh
     } else {
       // 清除过期的缓存 token，避免界面一直显示“即刻已登录”却反复 401
       await chrome.storage.local.set({ jikeAccessToken: '' });
+      session.token = '';
+      session.loggedIn = false;
       throw new Error('即刻登录令牌已过期（HTTP 401），请打开或刷新 web.okjike.com 以自动续期');
     }
   }
@@ -2479,7 +2588,7 @@ async function fetchJikeReceivedComments(windowHours, cachedToken, cachedRefresh
   return items;
 }
 
-async function collapseAndMuteJikeComment(item, cachedToken, cachedRefreshToken = '') {
+async function collapseAndMuteJikeComment(item, cachedToken, cachedRefreshToken = '', preResolvedSession = null) {
   const targetType = item.targetType || 'ORIGINAL_POST';
   const collapsePayload = {
     id: String(item.id),
@@ -2492,7 +2601,7 @@ async function collapseAndMuteJikeComment(item, cachedToken, cachedRefreshToken 
     targetType,
   };
 
-  const session = await getJikeSession(cachedToken);
+  const session = preResolvedSession || (await getJikeSession(cachedToken));
   if (!session.loggedIn) {
     throw new Error('即刻未登录，无法执行折叠与不再通知');
   }
@@ -2555,8 +2664,14 @@ async function collapseAndMuteJikeComment(item, cachedToken, cachedRefreshToken 
   const first = await runWithToken(session.token);
   if (first.ok) return true;
   if (first.got401) {
-    const refreshed = await refreshJikeAccessToken(session.token, cachedRefreshToken);
+    const refreshed = await refreshJikeAccessToken(
+      session.token,
+      session.refreshToken || cachedRefreshToken,
+      session,
+    );
     if (refreshed) {
+      session.token = refreshed;
+      session.loggedIn = true;
       const retry = await runWithToken(refreshed);
       if (retry.ok) return true;
     }
@@ -3464,8 +3579,8 @@ async function fetchThreadsActivityPage(origin, path) {
   }
 }
 
-async function fetchThreadsReceivedReplies(windowHours) {
-  const session = await getThreadsSession(null, { skipNetworkProbe: true });
+async function fetchThreadsReceivedReplies(windowHours, preResolvedSession = null) {
+  const session = preResolvedSession || (await getThreadsSession(null, { skipNetworkProbe: true }));
   if (!session.loggedIn) {
     throw new Error('Threads 未登录（未检测到 threads.com / threads.net 的 sessionid Cookie，请先在当前浏览器登录 threads.com）');
   }
@@ -3832,11 +3947,11 @@ async function discoverThreadsHideMutation(origin, htmlSource, options = {}) {
   }
 }
 
-async function hideThreadsReplyForEveryone(item) {
+async function hideThreadsReplyForEveryone(item, preResolvedSession = null) {
   const startedAt = Date.now();
   const replyId = String(item?.id || '').trim();
   const containingThreadId = String(item?.targetId || '').trim();
-  const session = await getThreadsSession(null, { skipNetworkProbe: true });
+  const session = preResolvedSession || (await getThreadsSession(null, { skipNetworkProbe: true }));
   if (!session.loggedIn) {
     throw new Error('Threads 未登录，无法执行对所有人隐藏 (Hide for everyone)');
   }
@@ -4368,20 +4483,29 @@ function evaluatePolicy(comment, decision, settings, selfAccounts, whitelistHint
   return { actionStatus: 'deleted', enforce: 'delete' };
 }
 
-async function enforceCommentAction(item, cachedJikeToken, cachedJikeRefreshToken = '') {
-  if (item.platform === 'x') {
-    await hideXReply(item.id);
+async function enforceCommentAction(item, cachedJikeToken, cachedJikeRefreshToken = '', sessionMap = null) {
+  const platform = item.platform || 'weibo';
+  const session = sessionMap
+    ? await resolveBatchSession(sessionMap, platform, { cachedJikeToken })
+    : null;
+  if (platform === 'x') {
+    await hideXReply(item.id, session);
     return 'hidden';
   }
-  if (item.platform === 'jike') {
-    await collapseAndMuteJikeComment(item, cachedJikeToken, cachedJikeRefreshToken);
+  if (platform === 'jike') {
+    await collapseAndMuteJikeComment(
+      item,
+      session?.token || cachedJikeToken,
+      session?.refreshToken || cachedJikeRefreshToken,
+      session,
+    );
     return 'collapsed';
   }
-  if (item.platform === 'threads') {
-    await hideThreadsReplyForEveryone(item);
+  if (platform === 'threads') {
+    await hideThreadsReplyForEveryone(item, session);
     return 'hidden';
   }
-  await deleteWeiboComment(item.id);
+  await deleteWeiboComment(item.id, session);
   return 'deleted';
 }
 
@@ -4643,7 +4767,7 @@ function applyMutationDeltaToState(state, delta, options = {}) {
   return patch;
 }
 
-async function evaluateItemForDelta(item, snapshot) {
+async function evaluateItemForDelta(item, snapshot, sessionMap = null) {
   const { settings, jikeAccessToken, jikeRefreshToken, selfAccounts } = snapshot;
 
   // 博主本人账号或白名单用户直接跳过检测，不调用 Gemini Decision
@@ -4676,7 +4800,19 @@ async function evaluateItemForDelta(item, snapshot) {
   const statDelta = { scanned: 1 };
 
   if (verdict.enforce !== 'none') {
-    finalStatus = await enforceCommentAction(item, jikeAccessToken, jikeRefreshToken);
+    const effectiveSessionMap = sessionMap || {};
+    finalStatus = await enforceCommentAction(
+      item,
+      snapshot.jikeAccessToken ?? jikeAccessToken,
+      snapshot.jikeRefreshToken ?? jikeRefreshToken,
+      effectiveSessionMap,
+    );
+    if (item.platform === 'jike' && effectiveSessionMap.jike?.token) {
+      snapshot.jikeAccessToken = effectiveSessionMap.jike.token;
+      if (effectiveSessionMap.jike.refreshToken) {
+        snapshot.jikeRefreshToken = effectiveSessionMap.jike.refreshToken;
+      }
+    }
     if (finalStatus === 'hidden') statDelta.hidden = 1;
     else if (finalStatus === 'collapsed') statDelta.collapsed = 1;
     else statDelta.deleted = 1;
@@ -4723,8 +4859,8 @@ async function evaluateItemForDelta(item, snapshot) {
   };
 }
 
-async function evaluateAndApplySingle(item, state) {
-  const result = await evaluateItemForDelta(item, state);
+async function evaluateAndApplySingle(item, state, sessionMap = null) {
+  const result = await evaluateItemForDelta(item, state, sessionMap);
   Object.assign(item, result.itemPatch);
   const { stats } = state;
   if (result.statDelta.scanned) stats.scanned = (stats.scanned || 0) + result.statDelta.scanned;
@@ -4830,7 +4966,7 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
         try {
           let list = [];
           if (platform === 'weibo') {
-            list = await fetchWeiboReceivedComments(settings.recentWindowHours);
+            list = await fetchWeiboReceivedComments(settings.recentWindowHours, authInfo.sessions.weibo);
           } else if (platform === 'x') {
             list = await fetchXReceivedReplies(
               settings.recentWindowHours,
@@ -4838,15 +4974,17 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
                 if (handle) capturedXHandle = String(handle);
               },
               authInfo.selfAccounts.x,
+              authInfo.sessions.x,
             );
           } else if (platform === 'jike') {
             list = await fetchJikeReceivedComments(
               settings.recentWindowHours,
               authInfo.sessions.jike.token,
               initialState.jikeRefreshToken,
+              authInfo.sessions.jike,
             );
           } else if (platform === 'threads') {
-            list = await fetchThreadsReceivedReplies(settings.recentWindowHours);
+            list = await fetchThreadsReceivedReplies(settings.recentWindowHours, authInfo.sessions.threads);
           }
           appendDebugLog('info', 'poll', 'poll.platform_ok', { platform, count: list.length }, Date.now() - pStart);
           return { platform, list, error: null };
@@ -4968,8 +5106,8 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
           allPendingCandidates,
           scanSnapshot: {
             settings: freshSettings,
-            jikeAccessToken: freshState.jikeAccessToken,
-            jikeRefreshToken: freshState.jikeRefreshToken,
+            jikeAccessToken: authInfo.sessions.jike?.token || freshState.jikeAccessToken,
+            jikeRefreshToken: authInfo.sessions.jike?.refreshToken || freshState.jikeRefreshToken,
             selfAccounts: mergedSelfAccounts,
           },
         },
@@ -5008,7 +5146,7 @@ async function pullAndMaybeScan({ autoScan = true, force = false } = {}) {
           try {
             let delta;
             try {
-              const evalRes = await evaluateItemForDelta({ ...candidate }, scanSnapshot);
+              const evalRes = await evaluateItemForDelta({ ...candidate }, scanSnapshot, authInfo.sessions);
               scannedCount += 1;
               delta = {
                 itemUpdates: new Map([[itemKey, evalRes.itemPatch]]),
@@ -5422,6 +5560,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         let processed = 0;
         let failed = 0;
         const batch = pending.slice(0, 30);
+        const batchSessions = {};
         await mapWithConcurrency(batch, AI_SCAN_CONCURRENCY, async (item) => {
           const itemKey = queueKey(item.platform, item.id);
           if (inFlightItemKeys.has(itemKey)) return;
@@ -5429,7 +5568,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           try {
             let delta;
             try {
-              const evalRes = await evaluateItemForDelta({ ...item }, snapshot);
+              const evalRes = await evaluateItemForDelta({ ...item }, snapshot, batchSessions);
               processed += 1;
               delta = {
                 itemUpdates: new Map([[itemKey, evalRes.itemPatch]]),
@@ -5472,6 +5611,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         let hiddenCount = 0;
         let collapsedCount = 0;
         const errors = [];
+        const batchSessions = {};
 
         for (let start = 0; start < rawItems.length; start += BATCH_CLEAN_CHUNK_SIZE) {
           const chunk = rawItems.slice(start, start + BATCH_CLEAN_CHUNK_SIZE);
@@ -5524,7 +5664,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                     item,
                     freshChunkState.jikeAccessToken,
                     freshChunkState.jikeRefreshToken,
+                    batchSessions,
                   );
+                  if (item.platform === 'jike' && batchSessions.jike?.token) {
+                    freshChunkState.jikeAccessToken = batchSessions.jike.token;
+                    snapshot.jikeAccessToken = batchSessions.jike.token;
+                    if (batchSessions.jike.refreshToken) {
+                      freshChunkState.jikeRefreshToken = batchSessions.jike.refreshToken;
+                      snapshot.jikeRefreshToken = batchSessions.jike.refreshToken;
+                    }
+                  }
                   const updatedItem = { ...item, status: finalStatus, errorMessage: undefined };
                   chunkItemUpdates.set(itemKey, { status: finalStatus, errorMessage: undefined });
                   if (finalStatus === 'hidden') {
