@@ -34,6 +34,10 @@ export default defineConfig(() => {
           codeSplitting: {
             groups: [
               {
+                name: 'react-vendor',
+                test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              },
+              {
                 name: 'jszip',
                 test: /[\\/]node_modules[\\/]jszip[\\/]/,
               },

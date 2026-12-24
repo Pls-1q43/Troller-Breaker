@@ -5,7 +5,7 @@ import { buildExtensionFiles } from './extensionBuilder';
 import { CWS_LAUNCH_KIT } from './cwsLaunchKit';
 import { generateShieldIconPng } from './pngIcon';
 
-test('buildExtensionFiles produces a v1.1.2 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
+test('buildExtensionFiles produces a v1.1.3 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
   const files = buildExtensionFiles({
     unfriendlyThreshold: 0.78,
     minHostilityScore: 1.5,
@@ -39,7 +39,7 @@ test('buildExtensionFiles produces a v1.1.2 multi-provider i18n BYOK MV3 extensi
   });
 
   const paths = files.map((f) => f.path);
-  assert.equal(files.length, 17, 'Expected 17 source files in v1.1.2 extension');
+  assert.equal(files.length, 17, 'Expected 17 source files in v1.1.3 extension');
   for (const required of [
     'manifest.json',
     '_locales/zh_CN/messages.json',
@@ -83,7 +83,7 @@ test('buildExtensionFiles produces a v1.1.2 multi-provider i18n BYOK MV3 extensi
   const manifestEntry = files.find((f) => f.path === 'manifest.json')!;
   const manifest = JSON.parse(manifestEntry.content);
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.1.2');
+  assert.equal(manifest.version, '1.1.3');
   assert.equal(manifest.default_locale, 'zh_CN');
   assert.equal(manifest.background.type, undefined, 'Classic SW required for importScripts("i18n.js")');
   assert.equal(manifest.options_ui.open_in_tab, true);
