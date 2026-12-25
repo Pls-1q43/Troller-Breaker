@@ -59,7 +59,7 @@ test('production build keeps entry and all JS chunks below 500 kB and excludes l
     extensionBuilder: ['manifest_version', 'discoverThreadsHideMutation'],
     extensionI18n: ['EXTENSION_LOCALE_MESSAGES', 'zh_TW'],
     iconAssets: ['iVBORw0KGgo'],
-    cwsLaunchKit: ['troller-breaker-v1.1.3-cws-submission-kit.zip'],
+    cwsLaunchKit: ['troller-breaker-v1.1.4-cws-submission-kit.zip'],
     CwsLaunchKitPanel: ['GitHub Actions 自动发版', '宣传图与截图导出'],
     PotentialTrollsView: ['暂无潜在喷子记录', '高频恶意账号'],
     PolicyView: ['恢复默认策略', '自定义判定模型'],

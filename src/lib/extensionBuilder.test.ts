@@ -5,7 +5,7 @@ import { buildExtensionFiles } from './extensionBuilder';
 import { CWS_LAUNCH_KIT } from './cwsLaunchKit';
 import { generateShieldIconPng } from './pngIcon';
 
-test('buildExtensionFiles produces a v1.1.3 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
+test('buildExtensionFiles produces a v1.1.4 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
   const files = buildExtensionFiles({
     unfriendlyThreshold: 0.78,
     minHostilityScore: 1.5,
@@ -39,7 +39,7 @@ test('buildExtensionFiles produces a v1.1.3 multi-provider i18n BYOK MV3 extensi
   });
 
   const paths = files.map((f) => f.path);
-  assert.equal(files.length, 17, 'Expected 17 source files in v1.1.3 extension');
+  assert.equal(files.length, 17, 'Expected 17 source files in v1.1.4 extension');
   for (const required of [
     'manifest.json',
     '_locales/zh_CN/messages.json',
@@ -83,7 +83,7 @@ test('buildExtensionFiles produces a v1.1.3 multi-provider i18n BYOK MV3 extensi
   const manifestEntry = files.find((f) => f.path === 'manifest.json')!;
   const manifest = JSON.parse(manifestEntry.content);
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.1.3');
+  assert.equal(manifest.version, '1.1.4');
   assert.equal(manifest.default_locale, 'zh_CN');
   assert.equal(manifest.background.type, undefined, 'Classic SW required for importScripts("i18n.js")');
   assert.equal(manifest.options_ui.open_in_tab, true);
@@ -106,6 +106,7 @@ test('buildExtensionFiles produces a v1.1.3 multi-provider i18n BYOK MV3 extensi
     'https://weibo.com/*',
     'https://x.com/*',
     'https://twitter.com/*',
+    'https://abs.twimg.com/*',
     'https://web.okjike.com/*',
     'https://api.ruguoapp.com/*',
     'https://*.threads.com/*',
@@ -2608,6 +2609,569 @@ test('X multi-source reply fetcher merges paginated mentions + all notifications
   const traceStr = JSON.stringify(xTrace.detail);
   assert.equal(traceStr.includes('被折叠在更多回复里'), false, 'x.fetch_trace must never leak tweet text');
   assert.equal(traceStr.includes('folded_troll'), false, 'x.fetch_trace must never leak commenter handles');
+});
+
+test('background.js discovers modern x-web Relay GraphQL ops, parses details/reply_to_results tweet shapes, persists cache, and skips dead REST on subsequent polls', async () => {
+  const nowMs = Date.now() - 20 * 60 * 1000;
+  const nowStr = new Date(nowMs).toUTCString();
+  const rootTweetId = '2136276882635272293';
+  const fetchCounts = new Map<string, number>();
+  const bump = (key: string) => fetchCounts.set(key, (fetchCounts.get(key) || 0) + 1);
+
+  const files = buildExtensionFiles();
+  const { sendMessage, store } = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      if (query.domain !== 'x.com') return [];
+      if (query.name === 'auth_token') return [{ name: 'auth_token', value: 'x-auth-token-relay', domain: '.x.com' }];
+      if (query.name === 'ct0') return [{ name: 'ct0', value: 'x-ct0-token-relay', domain: '.x.com' }];
+      if (query.name === 'twid') return [{ name: 'twid', value: 'u%3D1339413625270796289', domain: '.x.com' }];
+      return [];
+    },
+    fetchHandler: async (url) => {
+      // 1) REST notifications/mentions.json returns 1 fresh reply + 10-day-old parent tweet + Bottom cursor -> page 2
+      if (url.includes('/i/api/2/notifications/mentions.json')) {
+        if (url.includes('cursor=MENTIONS_NEXT_2')) {
+          bump('mentions_p2');
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              globalObjects: {
+                users: { '3002': { id_str: '3002', screen_name: 'page2_user', name: 'Page 2 User' } },
+                tweets: {
+                  r_rest_page2: {
+                    id_str: 'r_rest_page2',
+                    full_text: '@JeffreyCalm 第二页拉取到的新回复（不应被老原帖截断）',
+                    created_at: nowStr,
+                    user_id_str: '3002',
+                    in_reply_to_status_id_str: '2100000000000000001',
+                    in_reply_to_user_id_str: '1339413625270796289',
+                    in_reply_to_screen_name: 'JeffreyCalm',
+                    conversation_id_str: '2100000000000000001',
+                  },
+                },
+              },
+              timeline: { instructions: [] },
+            }),
+          };
+        }
+        bump('mentions_p1');
+        const tenDaysAgoStr = new Date(Date.now() - 10 * 24 * 3600 * 1000).toUTCString();
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            globalObjects: {
+              users: {
+                '1339413625270796289': { id_str: '1339413625270796289', screen_name: 'JeffreyCalm', name: 'Jeffrey.W' },
+                '3001': { id_str: '3001', screen_name: 'recent_replier', name: 'Recent Replier' },
+              },
+              tweets: {
+                // 10-day-old parent tweet referenced by the fresh reply — must NOT stop pagination on page 1!
+                '2100000000000000001': {
+                  id_str: '2100000000000000001',
+                  full_text: '十天前的老原帖',
+                  created_at: tenDaysAgoStr,
+                  user_id_str: '1339413625270796289',
+                  conversation_id_str: '2100000000000000001',
+                },
+                r_rest_page1: {
+                  id_str: 'r_rest_page1',
+                  full_text: '@JeffreyCalm 刚刚回复了你十天前的帖子',
+                  created_at: nowStr,
+                  user_id_str: '3001',
+                  in_reply_to_status_id_str: '2100000000000000001',
+                  in_reply_to_user_id_str: '1339413625270796289',
+                  in_reply_to_screen_name: 'JeffreyCalm',
+                  conversation_id_str: '2100000000000000001',
+                },
+              },
+            },
+            timeline: {
+              instructions: [
+                {
+                  addEntries: {
+                    entries: [
+                      { content: { item: { content: { tweet: { id: 'r_rest_page1' } } } } },
+                      { content: { operation: { cursor: { cursorType: 'Bottom', value: 'MENTIONS_NEXT_2' } } } },
+                    ],
+                  },
+                },
+              ],
+            },
+          }),
+        };
+      }
+
+      if (url.includes('/i/api/2/notifications/all.json')) {
+        return { ok: true, status: 200, json: async () => ({ globalObjects: { users: {}, tweets: {} }, timeline: { instructions: [] } }) };
+      }
+
+      // 2) Deprecated REST search/profile/conversation return 200 with empty object (just like live 2026 X!)
+      if (
+        url.includes('/i/api/2/search/adaptive.json') ||
+        url.includes('/i/api/2/timeline/profile/') ||
+        url.includes('/i/api/2/timeline/conversation/')
+      ) {
+        bump('dead_rest');
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+
+      // 3) Modern x-web HTML + entry-client + startup-dynamic + route chunks
+      if (url === 'https://x.com/home') {
+        bump('x_home');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () =>
+            '<html><script type="module" src="https://abs.twimg.com/x-web/x-web/entry-client-aaa111.js"></script></html>',
+        };
+      }
+      if (url === 'https://abs.twimg.com/x-web/x-web/entry-client-aaa111.js') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () => 'import "./assets/startup-dynamic-bbb222.js";',
+        };
+      }
+      if (url === 'https://abs.twimg.com/x-web/x-web/assets/startup-dynamic-bbb222.js') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () =>
+            'FA=()=>R(()=>import(`./search_loader.js`)),LA=j(`/search`)({});JN=()=>R(()=>import(`./profile_loader.js`)),XN=j(`/$username/_profile/`)({});',
+        };
+      }
+      if (url === 'https://abs.twimg.com/x-web/x-web/assets/search_loader.js') {
+        return { ok: true, status: 200, json: async () => ({}), text: async () => 'import{q}from"./search_query.js";' };
+      }
+      if (url === 'https://abs.twimg.com/x-web/x-web/assets/search_query.js') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () =>
+            'var q={params:{id:`QID_SEARCH_RELAY`,metadata:{},name:`SearchByRawQuery`,operationKind:`query`,text:null,providedVariables:{__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider:E,__relay_internal__pv__brandpartnerlabelenabledrelayprovider:f}}};',
+        };
+      }
+      if (url === 'https://abs.twimg.com/x-web/x-web/assets/profile_loader.js') {
+        return { ok: true, status: 200, json: async () => ({}), text: async () => 'import{u}from"./profile_query.js";' };
+      }
+      if (url === 'https://abs.twimg.com/x-web/x-web/assets/profile_query.js') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () =>
+            'var u={params:{id:`QID_PROFILE_RELAY`,metadata:{},name:`UserOriginalsTimeline`,operationKind:`query`,text:null,providedVariables:{__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider:E,__relay_internal__pv__composerv2enabledrelayprovider:a}}};',
+        };
+      }
+      if (url.startsWith('https://x.com/JeffreyCalm/status/')) {
+        bump('x_status_html');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () =>
+            '<html><link rel="modulepreload" href="https://abs.twimg.com/x-web/x-web/assets/detail_query.js"></html>',
+        };
+      }
+      if (url === 'https://abs.twimg.com/x-web/x-web/assets/detail_query.js') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () =>
+            'var d={params:{id:`QID_DETAIL_RELAY`,metadata:{},name:`TweetDetail`,operationKind:`query`,text:null,providedVariables:{__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider:re,__relay_internal__pv__replydownvoteenabledrelayprovider:ie}}};',
+        };
+      }
+
+      // 4) Relay SearchByRawQuery -> asserts providedVariables & NO features param
+      if (url.includes('/i/api/graphql/QID_SEARCH_RELAY/SearchByRawQuery')) {
+        bump('gql_search');
+        const parsedUrl = new URL(url);
+        assert.equal(parsedUrl.searchParams.has('features'), false, 'Relay query must not pass legacy features param');
+        const vars = JSON.parse(parsedUrl.searchParams.get('variables') || '{}');
+        assert.equal(vars.__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider, true);
+        assert.equal(vars.__relay_internal__pv__brandpartnerlabelenabledrelayprovider, false);
+        assert.equal(vars.product, 'Latest');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              search_by_raw_query: {
+                search_timeline: {
+                  timeline: {
+                    instructions: [
+                      {
+                        entries: [
+                          {
+                            content: {
+                              itemContent: {
+                                tweet_results: {
+                                  result: {
+                                    __typename: 'Tweet',
+                                    rest_id: 'r_relay_search_1',
+                                    legacy: { entities: {}, lang: 'zh' },
+                                    details: {
+                                      created_at_ms: nowMs,
+                                      full_text: '@JeffreyCalm 通过 x-web SearchByRawQuery 拉取到的回复',
+                                    },
+                                    counts: { reply_count: 0 },
+                                    core: {
+                                      user_results: {
+                                        result: {
+                                          rest_id: '4001',
+                                          core: { screen_name: 'relay_search_user', name: 'Relay Search' },
+                                        },
+                                      },
+                                    },
+                                    reply_to_results: { rest_id: rootTweetId },
+                                    reply_to_user_results: {
+                                      rest_id: '1339413625270796289',
+                                      result: { rest_id: '1339413625270796289', core: { screen_name: 'JeffreyCalm' } },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+        };
+      }
+
+      // 5) Relay UserOriginalsTimeline -> returns recent original tweet with details/counts shape
+      if (url.includes('/i/api/graphql/QID_PROFILE_RELAY/UserOriginalsTimeline')) {
+        bump('gql_profile');
+        const parsedUrl = new URL(url);
+        const vars = JSON.parse(parsedUrl.searchParams.get('variables') || '{}');
+        assert.equal(vars.screenName, 'JeffreyCalm');
+        assert.equal(vars.__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider, true);
+        assert.equal(vars.__relay_internal__pv__composerv2enabledrelayprovider, false);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              user_result_by_screen_name: {
+                result: {
+                  profile_user_originals_timeline: {
+                    timeline: {
+                      instructions: [
+                        {
+                          entries: [
+                            {
+                              content: {
+                                itemContent: {
+                                  tweet_results: {
+                                    result: {
+                                      __typename: 'Tweet',
+                                      rest_id: rootTweetId,
+                                      legacy: { entities: {}, lang: 'zh' },
+                                      details: {
+                                        created_at_ms: nowMs - 3600 * 1000,
+                                        full_text: '博主的新原帖（x-web Relay 格式）',
+                                      },
+                                      counts: { reply_count: 24 },
+                                      core: {
+                                        user_results: {
+                                          result: {
+                                            rest_id: '1339413625270796289',
+                                            core: { screen_name: 'JeffreyCalm', name: 'Jeffrey.W' },
+                                          },
+                                        },
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        };
+      }
+
+      // 6) Relay TweetDetail -> returns reply using details/reply_to_results + snake_case cursor_type!
+      if (url.includes('/i/api/graphql/QID_DETAIL_RELAY/TweetDetail')) {
+        bump('gql_detail');
+        const parsedUrl = new URL(url);
+        const vars = JSON.parse(parsedUrl.searchParams.get('variables') || '{}');
+        assert.equal(vars.rankingMode, 'Recency');
+        assert.equal(vars.__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider, true);
+        assert.equal(vars.__relay_internal__pv__replydownvoteenabledrelayprovider, false);
+        if (vars.focalTweetId !== rootTweetId) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              data: { threaded_conversation_with_injections_v2: { instructions: [] } },
+            }),
+          };
+        }
+        if (vars.cursor === 'RELAY_SHOW_MORE_1') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              data: {
+                threaded_conversation_with_injections_v2: {
+                  instructions: [
+                    {
+                      entries: [
+                        {
+                          content: {
+                            items: [
+                              {
+                                item: {
+                                  itemContent: {
+                                    tweet_results: {
+                                      result: {
+                                        __typename: 'Tweet',
+                                        rest_id: 'r_relay_detail_p2',
+                                        legacy: { entities: {}, lang: 'zh' },
+                                        details: {
+                                          created_at_ms: nowMs,
+                                          full_text: '@JeffreyCalm 通过 snake_case cursor_type 翻页抓到的回复',
+                                        },
+                                        counts: { reply_count: 0 },
+                                        core: {
+                                          user_results: {
+                                            result: {
+                                              rest_id: '4003',
+                                              core: { screen_name: 'relay_cursor_user', name: 'Relay Cursor' },
+                                            },
+                                          },
+                                        },
+                                        reply_to_results: { rest_id: rootTweetId },
+                                        reply_to_user_results: { rest_id: '1339413625270796289' },
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              threaded_conversation_with_injections_v2: {
+                instructions: [
+                  {
+                    entries: [
+                      {
+                        content: {
+                          items: [
+                            {
+                              item: {
+                                itemContent: {
+                                  tweet_results: {
+                                    result: {
+                                      __typename: 'Tweet',
+                                      rest_id: 'r_relay_detail_p1',
+                                      legacy: { entities: {}, lang: 'zh' },
+                                      details: {
+                                        created_at_ms: nowMs,
+                                        full_text: '@JeffreyCalm 通过 x-web TweetDetail 抓到的真实回复',
+                                      },
+                                      counts: { reply_count: 0 },
+                                      core: {
+                                        user_results: {
+                                          result: {
+                                            rest_id: '4002',
+                                            core: { screen_name: 'FatRichardChai', name: 'ffm' },
+                                          },
+                                        },
+                                      },
+                                      reply_to_results: { rest_id: rootTweetId },
+                                      reply_to_user_results: {
+                                        rest_id: '1339413625270796289',
+                                        result: { rest_id: '1339413625270796289', core: { screen_name: 'JeffreyCalm' } },
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                      {
+                        content: {
+                          cursor_type: 'ShowMoreThreads',
+                          value: 'RELAY_SHOW_MORE_1',
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          }),
+        };
+      }
+
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      debugMode: true,
+      recentWindowHours: 24,
+      platforms: {
+        weibo: { enabled: false, mode: 'spare' },
+        x: { enabled: true, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
+      },
+    },
+  });
+
+  // First poll: discovers Relay ops + fetches all 5 replies (2 from mentions paginated across old parent + 1 search + 2 TweetDetail)
+  const firstRes = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: false });
+  assert.equal(firstRes.ok, true);
+  assert.equal(firstRes.pulledCount, 5);
+  assert.equal(fetchCounts.get('mentions_p2'), 1, 'mentions.json must paginate to page 2 even when page 1 references an old parent tweet');
+  assert.equal(fetchCounts.get('x_home'), 1, 'x.com/home should only be fetched once');
+
+  const queue = store.queue as Array<{ id: string; authorName: string; postUrl: string; postExcerpt: string }>;
+  const byId = new Map(queue.map((i) => [i.id, i]));
+  for (const id of ['r_rest_page1', 'r_rest_page2', 'r_relay_search_1', 'r_relay_detail_p1', 'r_relay_detail_p2']) {
+    assert.ok(byId.has(id), `Expected reply ${id} to be extracted`);
+  }
+  assert.equal(byId.get('r_relay_detail_p1')!.authorName, 'FatRichardChai');
+  assert.equal(byId.get('r_relay_detail_p1')!.postUrl, `https://x.com/JeffreyCalm/status/${rootTweetId}`);
+  assert.ok(byId.get('r_relay_detail_p1')!.postExcerpt.includes('博主的新原帖'));
+
+  // Cache should be persisted in chrome.storage.local
+  const persistedCache = store.xGraphqlOpsCache as { mode?: string; ops?: Record<string, unknown> } | undefined;
+  assert.ok(persistedCache && persistedCache.mode === 'relay');
+  assert.ok(persistedCache.ops?.SearchByRawQuery);
+  assert.ok(persistedCache.ops?.UserOriginalsTimeline);
+  assert.ok(persistedCache.ops?.TweetDetail);
+
+  // Second poll: ZERO additional discovery fetches AND ZERO dead REST calls!
+  const deadRestBefore = fetchCounts.get('dead_rest') || 0;
+  const secondRes = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: false });
+  assert.equal(secondRes.ok, true);
+  assert.equal(fetchCounts.get('x_home'), 1, 'Second poll must reuse cached Relay ops without re-fetching x.com/home');
+  assert.equal(fetchCounts.get('x_status_html'), 1, 'Second poll must not re-fetch status HTML');
+  assert.equal(
+    fetchCounts.get('dead_rest'),
+    deadRestBefore,
+    'Second poll in relay mode must skip dead REST adaptive/profile/conversation endpoints',
+  );
+});
+
+test('background.js applies cooldown on failed X GraphQL discovery so x.com/home is not fetched repeatedly in one poll', async () => {
+  const nowStr = new Date(Date.now() - 10 * 60 * 1000).toUTCString();
+  let homeFetches = 0;
+
+  const files = buildExtensionFiles();
+  const { sendMessage } = bootBackgroundSandbox(files, {
+    cookiesHandler: (query) => {
+      if (query.domain !== 'x.com') return [];
+      if (query.name === 'auth_token') return [{ name: 'auth_token', value: 'x-auth-token-cd', domain: '.x.com' }];
+      if (query.name === 'ct0') return [{ name: 'ct0', value: 'x-ct0-token-cd', domain: '.x.com' }];
+      if (query.name === 'twid') return [{ name: 'twid', value: 'u%3D999002', domain: '.x.com' }];
+      return [];
+    },
+    fetchHandler: async (url) => {
+      if (url.includes('/i/api/2/notifications/mentions.json')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            globalObjects: {
+              users: {
+                '999002': { id_str: '999002', screen_name: 'CooldownUser', name: 'Cooldown' },
+                '5001': { id_str: '5001', screen_name: 'fan1', name: 'Fan 1' },
+              },
+              tweets: {
+                r1: {
+                  id_str: 'r1',
+                  full_text: '@CooldownUser 评论1',
+                  created_at: nowStr,
+                  user_id_str: '5001',
+                  in_reply_to_status_id_str: '10001',
+                  in_reply_to_user_id_str: '999002',
+                  in_reply_to_screen_name: 'CooldownUser',
+                  conversation_id_str: '10001',
+                },
+                r2: {
+                  id_str: 'r2',
+                  full_text: '@CooldownUser 评论2',
+                  created_at: nowStr,
+                  user_id_str: '5001',
+                  in_reply_to_status_id_str: '10002',
+                  in_reply_to_user_id_str: '999002',
+                  in_reply_to_screen_name: 'CooldownUser',
+                  conversation_id_str: '10002',
+                },
+              },
+            },
+            timeline: { instructions: [] },
+          }),
+        };
+      }
+      if (url.includes('/i/api/2/notifications/all.json')) {
+        return { ok: true, status: 200, json: async () => ({ globalObjects: { users: {}, tweets: {} }, timeline: { instructions: [] } }) };
+      }
+      if (url === 'https://x.com/home') {
+        homeFetches += 1;
+        return { ok: true, status: 200, json: async () => ({}), text: async () => '<html>no bundles here</html>' };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+
+  await sendMessage({
+    type: 'UPDATE_SETTINGS',
+    settings: {
+      recentWindowHours: 24,
+      platforms: {
+        weibo: { enabled: false, mode: 'spare' },
+        x: { enabled: true, mode: 'spare' },
+        jike: { enabled: false, mode: 'spare' },
+        threads: { enabled: false, mode: 'spare' },
+      },
+    },
+  });
+
+  const res = await sendMessage({ type: 'PULL_RECEIVED_COMMENTS', autoScan: false });
+  assert.equal(res.ok, true);
+  assert.equal(res.pulledCount, 2);
+  assert.equal(homeFetches, 1, `Expected discovery cooldown to cap x.com/home fetches to 1, got ${homeFetches}`);
 });
 
 test('generateShieldIconPng emits valid PNG signatures for 16, 48, and 128px icons', () => {

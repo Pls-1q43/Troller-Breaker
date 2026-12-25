@@ -9,7 +9,7 @@ import { buildExtensionI18nJs, buildExtensionLocaleFiles } from './extensionI18n
 import type { ExtensionFileEntry, GuardPolicyConfig } from './types';
 
 /**
- * Generates the complete, publish-ready Manifest V3 Chrome Extension source files (v1.1.3)
+ * Generates the complete, publish-ready Manifest V3 Chrome Extension source files (v1.1.4)
  * supporting 微博 (weibo.com · delete), X (x.com · Hide reply), 即刻 (web.okjike.com · Collapse & Mute),
  * and Threads (threads.com · Hide for everyone)
  * with independent platform toggles & execution modes (清理模式 / 标记模式),
@@ -46,7 +46,7 @@ export function buildExtensionFiles(
       manifest_version: 3,
       default_locale: 'zh_CN',
       name: '__MSG_extName__',
-      version: '1.1.3',
+      version: '1.1.4',
       description: '__MSG_extDescription__',
       homepage_url: 'https://tb.1q43.blog',
       permissions: [
@@ -61,6 +61,7 @@ export function buildExtensionFiles(
         'https://www.weibo.com/*',
         'https://x.com/*',
         'https://twitter.com/*',
+        'https://abs.twimg.com/*',
         'https://web.okjike.com/*',
         'https://api.ruguoapp.com/*',
         'https://*.threads.com/*',
@@ -150,7 +151,7 @@ export function buildExtensionFiles(
 
   const defaultProvidersJson = JSON.stringify(DEFAULT_DECISION_PROVIDERS.providers, null, 2);
 
-  const backgroundJs = `// 喷子杀手 / Troller Breaker MV3 Service Worker (v1.1.3 · Weibo + X + Jike + Threads · Multi-Provider · i18n · BYOK)
+  const backgroundJs = `// 喷子杀手 / Troller Breaker MV3 Service Worker (v1.1.4 · Weibo + X + Jike + Threads · Multi-Provider · i18n · BYOK)
 // 1. Weibo: /ajax/message/cmt?subtype=0&page=1 (fetch), /ajax/statuses/destroyComment (delete)
 // 2. X: /i/api/2/notifications/mentions.json (fetch), GraphQL ModerateTweet (Hide reply)
 // 3. Jike: api.ruguoapp.com/1.0/notifications/list (fetch), /1.0/comments/hide + /1.0/notifications/stop (collapse & mute)
@@ -160,7 +161,7 @@ export function buildExtensionFiles(
 importScripts('i18n.js');
 
 const ALARM_NAME = 'MULTI_PLATFORM_GUARD_POLL';
-const EXTENSION_VERSION = '1.1.3';
+const EXTENSION_VERSION = '1.1.4';
 const POTENTIAL_TROLL_MIN_EXCLUSIVE = 3;
 const BATCH_CLEAN_CHUNK_SIZE = 10;
 const BATCH_CLEAN_DELAY_MS = 3000;
@@ -230,7 +231,19 @@ const X_RECEIVED_REPLY_ENDPOINTS = [
 const X_ACCOUNT_SETTINGS_URL = 'https://x.com/i/api/1.1/account/settings.json';
 const X_SEARCH_ADAPTIVE_URL = 'https://x.com/i/api/2/search/adaptive.json';
 const X_GRAPHQL_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-let xGraphqlCache = { ops: {}, fetchedAt: 0 };
+const X_GRAPHQL_FAIL_COOLDOWN_MS = 5 * 60 * 1000;
+const X_GRAPHQL_STORAGE_KEY = 'xGraphqlOpsCache';
+let xGraphqlCache = {
+  ops: {},
+  fetchedAt: 0,
+  lastAttemptAt: 0,
+  homeAttemptedAt: 0,
+  profileAttemptedAt: 0,
+  statusAttemptedAt: 0,
+  mode: '',
+};
+let xGraphqlDiscoveryPromise = null;
+let xGraphqlCacheHydrated = false;
 
 const X_MODERATE_TWEET_QUERY_ID = 'pjFnHGVqCjTcZol0xcBJjw';
 const X_MODERATE_TWEET_URL = \`https://x.com/i/api/graphql/\${X_MODERATE_TWEET_QUERY_ID}/ModerateTweet\`;
@@ -1720,7 +1733,7 @@ function mergeXTweet(tweetsMap, rawTw, sourceTag) {
   const inReplyToStatusId = String(rawTw.in_reply_to_status_id_str || '').trim();
   const inReplyToUserId = String(rawTw.in_reply_to_user_id_str || '').trim();
   const inReplyToScreenName = String(rawTw.in_reply_to_screen_name || '').trim().replace(/^@/, '');
-  const conversationId = String(rawTw.conversation_id_str || '').trim();
+  const conversationId = String(rawTw.conversation_id_str || (!inReplyToStatusId ? id : '')).trim();
   const replyCount =
     typeof rawTw.reply_count === 'number' && Number.isFinite(rawTw.reply_count) ? rawTw.reply_count : null;
 
@@ -1754,28 +1767,85 @@ function mergeXTweet(tweetsMap, rawTw, sourceTag) {
   return { added: false, createdMs };
 }
 
+function collectXRestTimelineEntryTweetIds(data) {
+  const entryIds = new Set();
+  const instructions = data?.timeline?.instructions;
+  if (!Array.isArray(instructions)) return entryIds;
+
+  function inspectEntry(entry) {
+    if (!entry || typeof entry !== 'object') return;
+    const tweetId = entry?.content?.item?.content?.tweet?.id;
+    if (tweetId) entryIds.add(String(tweetId).trim());
+    const moduleItems = entry?.content?.timelineModule?.items;
+    if (Array.isArray(moduleItems)) {
+      for (const sub of moduleItems) inspectEntry(sub);
+    }
+  }
+
+  for (const inst of instructions) {
+    if (!inst || typeof inst !== 'object') continue;
+    if (Array.isArray(inst.addEntries?.entries)) {
+      for (const e of inst.addEntries.entries) inspectEntry(e);
+    }
+    if (inst.replaceEntry?.entry) inspectEntry(inst.replaceEntry.entry);
+  }
+  return entryIds;
+}
+
 function collectXTweetsFromGlobalObjects(data, tweetsMap, usersMap, sourceTag) {
   const users = data?.globalObjects?.users || {};
   for (const [uid, u] of Object.entries(users)) {
     mergeXUser(usersMap, uid, u);
   }
   const tweets = data?.globalObjects?.tweets || {};
+  const timelineEntryIds = collectXRestTimelineEntryTweetIds(data);
   let rawCount = 0;
   let addedCount = 0;
   let oldestCreatedMs = Infinity;
+  let oldestEntryTweetMs = Infinity;
+  let oldestReplyMs = Infinity;
+
   for (const tw of Object.values(tweets)) {
     if (!tw || typeof tw !== 'object') continue;
     rawCount += 1;
     const { added, createdMs } = mergeXTweet(tweetsMap, tw, sourceTag);
     if (added) addedCount += 1;
-    if (Number.isFinite(createdMs) && createdMs < oldestCreatedMs) {
-      oldestCreatedMs = createdMs;
+    if (Number.isFinite(createdMs)) {
+      if (createdMs < oldestCreatedMs) oldestCreatedMs = createdMs;
+      const tid = String(tw.id_str || tw.rest_id || '').trim();
+      if (tid && timelineEntryIds.has(tid) && createdMs < oldestEntryTweetMs) {
+        oldestEntryTweetMs = createdMs;
+      }
+      if (tw.in_reply_to_status_id_str && createdMs < oldestReplyMs) {
+        oldestReplyMs = createdMs;
+      }
     }
   }
-  return { rawCount, addedCount, oldestCreatedMs };
+
+  let oldestNotifMs = Infinity;
+  const notifications = data?.globalObjects?.notifications;
+  if (notifications && typeof notifications === 'object') {
+    for (const notif of Object.values(notifications)) {
+      const ts = Number(notif?.timestampMs);
+      if (Number.isFinite(ts) && ts > 0 && ts < oldestNotifMs) {
+        oldestNotifMs = ts;
+      }
+    }
+  }
+
+  // 分页截止时间仅看本页实际时间线/通知/回复条目，避免回复老帖时因父帖发布时间早于窗口而在第 1 页提前终止翻页
+  const oldestEntryMs = Number.isFinite(oldestEntryTweetMs)
+    ? oldestEntryTweetMs
+    : Number.isFinite(oldestNotifMs)
+      ? oldestNotifMs
+      : Number.isFinite(oldestReplyMs)
+        ? oldestReplyMs
+        : oldestCreatedMs;
+
+  return { rawCount, addedCount, oldestCreatedMs, oldestEntryMs };
 }
 
-function collectXTweetsFromGraphQL(root, tweetsMap, usersMap, sourceTag) {
+function collectXTweetsFromGraphQL(root, tweetsMap, usersMap, sourceTag, fallbackConversationId = '') {
   let rawCount = 0;
   let addedCount = 0;
   let oldestCreatedMs = Infinity;
@@ -1795,36 +1865,99 @@ function collectXTweetsFromGraphQL(root, tweetsMap, usersMap, sourceTag) {
       continue;
     }
 
-    const tweetObj =
+    const candidate =
       node.__typename === 'TweetWithVisibilityResults' && node.tweet
         ? node.tweet
-        : node.legacy && (node.rest_id || node.legacy.id_str) && (node.legacy.full_text !== undefined || node.note_tweet)
-          ? node
-          : null;
+        : node;
+    const isLegacyTweet = Boolean(
+      candidate?.legacy &&
+        (candidate.rest_id || candidate.legacy.id_str) &&
+        (candidate.legacy.full_text !== undefined || candidate.legacy.text !== undefined || candidate.note_tweet),
+    );
+    const isRelayTweet = Boolean(
+      (candidate?.__typename === 'Tweet' || candidate?.__isTweetResult === 'Tweet' || candidate?.details) &&
+        (candidate?.rest_id || candidate?.legacy?.id_str) &&
+        (candidate?.details?.full_text !== undefined ||
+          candidate?.full_text !== undefined ||
+          candidate?.note_tweet !== undefined ||
+          candidate?.details?.created_at_ms !== undefined),
+    );
+    const tweetObj = isLegacyTweet || isRelayTweet ? candidate : null;
 
-    if (tweetObj && tweetObj.legacy) {
-      const legacy = tweetObj.legacy;
+    if (tweetObj) {
+      const legacy = tweetObj.legacy || {};
+      const details = tweetObj.details || {};
+      const counts = tweetObj.counts || {};
       const userResult = tweetObj.core?.user_results?.result;
-      const resolvedUid = String(legacy.user_id_str || userResult?.rest_id || '').trim();
+      const resolvedUid = String(
+        legacy.user_id_str || userResult?.rest_id || tweetObj.core?.user_results?.rest_id || '',
+      ).trim();
       if (userResult && resolvedUid) {
         mergeXUser(usersMap, resolvedUid, userResult);
       }
+
+      const replyToUserResult = tweetObj.reply_to_user_results?.result;
+      const inReplyToUserId = String(
+        legacy.in_reply_to_user_id_str ||
+          tweetObj.reply_to_user_results?.rest_id ||
+          replyToUserResult?.rest_id ||
+          '',
+      ).trim();
+      if (replyToUserResult && inReplyToUserId) {
+        mergeXUser(usersMap, inReplyToUserId, replyToUserResult);
+      }
+
       const noteText = String(tweetObj.note_tweet?.note_tweet_results?.result?.text || '').trim();
-      const legacyText = String(legacy.full_text || legacy.text || '').trim();
-      const bestText = noteText.length > legacyText.length ? noteText : legacyText;
+      const bodyText = String(details.full_text || legacy.full_text || legacy.text || tweetObj.full_text || '').trim();
+      const bestText = noteText.length > bodyText.length ? noteText : bodyText;
+
+      let createdAtStr = String(legacy.created_at || tweetObj.created_at || '').trim();
+      if (!createdAtStr) {
+        const ms = Number(details.created_at_ms ?? tweetObj.created_at_ms);
+        if (Number.isFinite(ms) && ms > 0) {
+          createdAtStr = new Date(ms).toISOString();
+        }
+      }
+
+      const inReplyToStatusId = String(
+        legacy.in_reply_to_status_id_str ||
+          tweetObj.reply_to_results?.rest_id ||
+          tweetObj.reply_to_results?.result?.rest_id ||
+          '',
+      ).trim();
+      const inReplyToScreenName = String(
+        legacy.in_reply_to_screen_name ||
+          replyToUserResult?.core?.screen_name ||
+          replyToUserResult?.legacy?.screen_name ||
+          replyToUserResult?.screen_name ||
+          '',
+      )
+        .trim()
+        .replace(/^@/, '');
+      const tweetId = String(tweetObj.rest_id || legacy.id_str || '').trim();
+      const conversationId = String(
+        legacy.conversation_id_str || (inReplyToStatusId && fallbackConversationId ? fallbackConversationId : '') || '',
+      ).trim();
+      const replyCount =
+        typeof counts.reply_count === 'number' && Number.isFinite(counts.reply_count)
+          ? counts.reply_count
+          : typeof legacy.reply_count === 'number' && Number.isFinite(legacy.reply_count)
+            ? legacy.reply_count
+            : null;
+
       rawCount += 1;
       const { added, createdMs } = mergeXTweet(
         tweetsMap,
         {
-          id_str: String(tweetObj.rest_id || legacy.id_str || ''),
+          id_str: tweetId,
           full_text: bestText,
-          created_at: legacy.created_at || '',
+          created_at: createdAtStr,
           user_id_str: resolvedUid,
-          in_reply_to_status_id_str: legacy.in_reply_to_status_id_str || '',
-          in_reply_to_user_id_str: legacy.in_reply_to_user_id_str || '',
-          in_reply_to_screen_name: legacy.in_reply_to_screen_name || '',
-          conversation_id_str: legacy.conversation_id_str || '',
-          reply_count: typeof legacy.reply_count === 'number' ? legacy.reply_count : null,
+          in_reply_to_status_id_str: inReplyToStatusId,
+          in_reply_to_user_id_str: inReplyToUserId,
+          in_reply_to_screen_name: inReplyToScreenName,
+          conversation_id_str: conversationId,
+          reply_count: replyCount,
         },
         sourceTag,
       );
@@ -1862,13 +1995,16 @@ function extractXCursors(data, targetTypes = ['Bottom']) {
     if (!entry || typeof entry !== 'object') return;
     const content = entry.content || entry.item?.itemContent;
     if (content?.operation?.cursor) {
-      recordCursor(content.operation.cursor.cursorType, content.operation.cursor.value);
+      recordCursor(
+        content.operation.cursor.cursorType || content.operation.cursor.cursor_type,
+        content.operation.cursor.value,
+      );
     }
-    if (content?.cursorType && content?.value) {
-      recordCursor(content.cursorType, content.value);
+    if ((content?.cursorType || content?.cursor_type) && content?.value) {
+      recordCursor(content.cursorType || content.cursor_type, content.value);
     }
-    if (content?.itemContent?.cursorType && content?.itemContent?.value) {
-      recordCursor(content.itemContent.cursorType, content.itemContent.value);
+    if ((content?.itemContent?.cursorType || content?.itemContent?.cursor_type) && content?.itemContent?.value) {
+      recordCursor(content.itemContent.cursorType || content.itemContent.cursor_type, content.itemContent.value);
     }
     if (Array.isArray(content?.items)) {
       for (const sub of content.items) inspectEntry(sub);
@@ -1914,10 +2050,20 @@ function extractXCursors(data, targetTypes = ['Bottom']) {
 function parseXGraphQLBundleOps(jsText) {
   const ops = {};
   if (!jsText || typeof jsText !== 'string') return ops;
-  const targets = new Set(['UserTweets', 'TweetDetail', 'SearchTimeline', 'NotificationsTimeline', 'ModerateTweet']);
-  const re = /queryId:"([A-Za-z0-9_-]{10,40})",operationName:"([A-Za-z0-9_]+)"([^}]{0,2500})/g;
+  const targets = new Set([
+    'UserTweets',
+    'UserOriginalsTimeline',
+    'TweetDetail',
+    'SearchTimeline',
+    'SearchByRawQuery',
+    'NotificationsTimeline',
+    'ModerateTweet',
+  ]);
+
+  // 1) Legacy client-web webpack format: queryId:"...",operationName:"..."
+  const legacyRe = /queryId:"([A-Za-z0-9_-]{10,40})",operationName:"([A-Za-z0-9_]+)"([^}]{0,2500})/g;
   let m;
-  while ((m = re.exec(jsText)) !== null) {
+  while ((m = legacyRe.exec(jsText)) !== null) {
     const queryId = m[1];
     const opName = m[2];
     if (!targets.has(opName)) continue;
@@ -1930,50 +2076,352 @@ function parseXGraphQLBundleOps(jsText) {
         : [];
     ops[opName] = {
       queryId,
+      format: 'legacy',
       featureSwitches: parseQuotedList(fsMatch ? fsMatch[1] : ''),
       fieldToggles: parseQuotedList(ftMatch ? ftMatch[1] : ''),
     };
   }
+
+  // 2) Modern x-web Relay format: params:{id:\`...\`,metadata:{...},name:\`...\`,operationKind:\`query|mutation\`...providedVariables:{...}}
+  const relayRe = /params:\\{id:[\`'"]([A-Za-z0-9_-]{10,40})[\`'"],metadata:\\{[^}]*\\},name:[\`'"]([A-Za-z0-9_]+)[\`'"],operationKind:[\`'"](query|mutation)[\`'"]/g;
+  while ((m = relayRe.exec(jsText)) !== null) {
+    const queryId = m[1];
+    const opName = m[2];
+    if (!targets.has(opName)) continue;
+    const after = jsText.slice(m.index, m.index + 8000);
+    let providedVariables = [];
+    const pvIdx = after.indexOf('providedVariables:{');
+    if (pvIdx >= 0) {
+      const braceStart = after.indexOf('{', pvIdx);
+      const braceEnd = after.indexOf('}', braceStart);
+      if (braceEnd > braceStart) {
+        providedVariables = [
+          ...after.slice(braceStart + 1, braceEnd).matchAll(/(__relay_internal__pv__[A-Za-z0-9_]+)\\s*:/g),
+        ].map((x) => x[1]);
+      }
+    }
+    ops[opName] = {
+      queryId,
+      format: 'relay',
+      providedVariables,
+    };
+  }
+
   return ops;
 }
 
-async function discoverXGraphQLOps() {
-  if (xGraphqlCache.fetchedAt && Date.now() - xGraphqlCache.fetchedAt < X_GRAPHQL_CACHE_TTL_MS && Object.keys(xGraphqlCache.ops).length > 0) {
-    return xGraphqlCache.ops;
-  }
+async function hydrateXGraphQLCache() {
+  if (xGraphqlCacheHydrated) return;
+  xGraphqlCacheHydrated = true;
   try {
-    const homeRes = await fetchWithTimeout(
-      'https://x.com/home',
-      { method: 'GET', credentials: 'include', headers: { Accept: 'text/html,*/*' } },
-      8000,
-    );
-    if (!homeRes.ok) return xGraphqlCache.ops;
-    const html = await homeRes.text();
-    const bundleUrls = Array.from(
-      new Set(
-        [...html.matchAll(/https:\\/\\/abs\\.twimg\\.com\\/responsive-web\\/client-web(?:-[a-z]+)?\\/(?:main|api)\\.[A-Za-z0-9_-]+\\.js/g)].map(
-          (m) => m[0],
-        ),
-      ),
-    ).slice(0, 2);
-    const mergedOps = {};
-    for (const url of bundleUrls) {
-      try {
-        const jsRes = await fetchWithTimeout(url, { method: 'GET', credentials: 'omit' }, 8000);
-        if (!jsRes.ok) continue;
-        const jsText = await jsRes.text();
-        Object.assign(mergedOps, parseXGraphQLBundleOps(jsText));
-      } catch {
-        // ignore single bundle fetch error
-      }
-    }
-    if (Object.keys(mergedOps).length > 0) {
-      xGraphqlCache = { ops: mergedOps, fetchedAt: Date.now() };
+    if (!chrome?.storage?.local?.get) return;
+    const stored = await chrome.storage.local.get([X_GRAPHQL_STORAGE_KEY]);
+    const saved = stored?.[X_GRAPHQL_STORAGE_KEY];
+    if (
+      saved &&
+      typeof saved === 'object' &&
+      saved.ops &&
+      typeof saved.ops === 'object' &&
+      Number(saved.fetchedAt) > 0 &&
+      Date.now() - Number(saved.fetchedAt) < X_GRAPHQL_CACHE_TTL_MS &&
+      Object.keys(saved.ops).length > 0
+    ) {
+      xGraphqlCache = {
+        ...xGraphqlCache,
+        ops: { ...saved.ops, ...xGraphqlCache.ops },
+        fetchedAt: Number(saved.fetchedAt),
+        lastAttemptAt: Number(saved.lastAttemptAt) || Number(saved.fetchedAt),
+        homeAttemptedAt: Number(saved.homeAttemptedAt) || Number(saved.fetchedAt),
+        mode: String(saved.mode || ''),
+      };
     }
   } catch {
-    // ignore discovery error; REST v2 results remain intact
+    // ignore storage read failure
   }
-  return xGraphqlCache.ops;
+}
+
+async function persistXGraphQLCache() {
+  try {
+    if (!chrome?.storage?.local?.set) return;
+    if (Object.keys(xGraphqlCache.ops).length === 0) return;
+    await chrome.storage.local.set({
+      [X_GRAPHQL_STORAGE_KEY]: {
+        ops: xGraphqlCache.ops,
+        fetchedAt: xGraphqlCache.fetchedAt,
+        lastAttemptAt: xGraphqlCache.lastAttemptAt,
+        homeAttemptedAt: xGraphqlCache.homeAttemptedAt,
+        mode: xGraphqlCache.mode,
+      },
+    });
+  } catch {
+    // ignore storage write failure
+  }
+}
+
+function extractXWebScriptUrls(html) {
+  if (!html || typeof html !== 'string') return [];
+  return Array.from(
+    new Set(
+      [...html.matchAll(/https:\\/\\/abs\\.twimg\\.com\\/x-web\\/x-web\\/[^"'\\s<>]+\\.js/g)].map((m) => m[0]),
+    ),
+  );
+}
+
+function extractXWebRouteChunksFromStartupDynamic(sdText, routeMarkers) {
+  const chunks = [];
+  const seen = new Set();
+  if (!sdText || typeof sdText !== 'string') return chunks;
+  for (const marker of routeMarkers) {
+    let idx = sdText.indexOf(marker);
+    if (idx < 0) continue;
+    const windowText = sdText.slice(Math.max(0, idx - 600), idx + 200);
+    const imports = [...windowText.matchAll(/import\\([\`'"]\\.\\/([A-Za-z0-9_-]+\\.js)[\`'"]\\)/g)].map((m) => m[1]);
+    for (const f of imports) {
+      if (!f || f.startsWith('startup') || seen.has(f)) continue;
+      seen.add(f);
+      chunks.push(f);
+    }
+  }
+  return chunks;
+}
+
+async function discoverXGraphQLOps(hints = {}) {
+  await hydrateXGraphQLCache();
+  const selfHandle = String(hints?.selfHandle || '').trim().replace(/^@/, '');
+  const sampleTweetId = String(hints?.sampleTweetId || '').trim();
+  const neededOps = Array.isArray(hints?.neededOps) ? hints.neededOps : [];
+  const now = Date.now();
+  const cacheFresh = xGraphqlCache.fetchedAt > 0 && now - xGraphqlCache.fetchedAt < X_GRAPHQL_CACHE_TTL_MS;
+
+  if (cacheFresh && Object.keys(xGraphqlCache.ops).length > 0) {
+    if (neededOps.length === 0 || neededOps.every((name) => Boolean(xGraphqlCache.ops[name]?.queryId))) {
+      return xGraphqlCache.ops;
+    }
+  }
+
+  const canTryHome = !xGraphqlCache.homeAttemptedAt || now - xGraphqlCache.homeAttemptedAt >= X_GRAPHQL_FAIL_COOLDOWN_MS;
+  const canTryProfileHtml =
+    xGraphqlCache.mode === 'relay' &&
+    !xGraphqlCache.ops.UserOriginalsTimeline?.queryId &&
+    Boolean(selfHandle) &&
+    (!xGraphqlCache.profileAttemptedAt || now - xGraphqlCache.profileAttemptedAt >= X_GRAPHQL_FAIL_COOLDOWN_MS);
+  const canTryStatusHtml =
+    xGraphqlCache.mode === 'relay' &&
+    !xGraphqlCache.ops.TweetDetail?.queryId &&
+    Boolean(sampleTweetId) &&
+    (!xGraphqlCache.statusAttemptedAt || now - xGraphqlCache.statusAttemptedAt >= X_GRAPHQL_FAIL_COOLDOWN_MS);
+
+  if (!canTryHome && !canTryProfileHtml && !canTryStatusHtml) {
+    return xGraphqlCache.ops;
+  }
+
+  if (xGraphqlDiscoveryPromise) {
+    await xGraphqlDiscoveryPromise;
+    if (neededOps.length === 0 || neededOps.every((name) => Boolean(xGraphqlCache.ops[name]?.queryId))) {
+      return xGraphqlCache.ops;
+    }
+    const postNow = Date.now();
+    const stillCanTryStatus =
+      xGraphqlCache.mode === 'relay' &&
+      !xGraphqlCache.ops.TweetDetail?.queryId &&
+      Boolean(sampleTweetId) &&
+      (!xGraphqlCache.statusAttemptedAt || postNow - xGraphqlCache.statusAttemptedAt >= X_GRAPHQL_FAIL_COOLDOWN_MS);
+    const stillCanTryProfile =
+      xGraphqlCache.mode === 'relay' &&
+      !xGraphqlCache.ops.UserOriginalsTimeline?.queryId &&
+      Boolean(selfHandle) &&
+      (!xGraphqlCache.profileAttemptedAt || postNow - xGraphqlCache.profileAttemptedAt >= X_GRAPHQL_FAIL_COOLDOWN_MS);
+    if (!stillCanTryStatus && !stillCanTryProfile) {
+      return xGraphqlCache.ops;
+    }
+  }
+
+  const runDiscovery = async () => {
+    const mergedOps = { ...xGraphqlCache.ops };
+    let detectedMode = xGraphqlCache.mode || '';
+    let homeAttemptedAt = xGraphqlCache.homeAttemptedAt || 0;
+    let profileAttemptedAt = xGraphqlCache.profileAttemptedAt || 0;
+    let statusAttemptedAt = xGraphqlCache.statusAttemptedAt || 0;
+    const scannedUrls = new Set();
+
+    const scanBundleUrl = async (url, followImportsDepth = 0, baseAssetsUrl = '') => {
+      if (!url || scannedUrls.has(url)) return '';
+      scannedUrls.add(url);
+      try {
+        const jsRes = await fetchWithTimeout(url, { method: 'GET', credentials: 'omit' }, 8000);
+        if (!jsRes.ok) return '';
+        const jsText = await jsRes.text();
+        const found = parseXGraphQLBundleOps(jsText);
+        Object.assign(mergedOps, found);
+        if (followImportsDepth > 0 && baseAssetsUrl) {
+          const relImports = Array.from(
+            new Set([...jsText.matchAll(/[\`'"]\\.\\/([A-Za-z0-9_-]+\\.js)[\`'"]/g)].map((m) => m[1])),
+          )
+            .filter((f) => f && !f.startsWith('startup'))
+            .slice(0, 6);
+          await mapWithConcurrency(relImports, 4, async (relFile) => {
+            await scanBundleUrl(baseAssetsUrl + relFile, followImportsDepth - 1, baseAssetsUrl);
+          });
+        }
+        return jsText;
+      } catch {
+        return '';
+      }
+    };
+
+    try {
+      let homeScripts = [];
+      const needCoreViaHome =
+        !mergedOps.UserTweets?.queryId &&
+        (!mergedOps.UserOriginalsTimeline?.queryId || !mergedOps.SearchByRawQuery?.queryId);
+      const allowHomeNow = !homeAttemptedAt || Date.now() - homeAttemptedAt >= X_GRAPHQL_FAIL_COOLDOWN_MS;
+
+      if ((needCoreViaHome || !detectedMode) && allowHomeNow) {
+        homeAttemptedAt = Date.now();
+        const homeRes = await fetchWithTimeout(
+          'https://x.com/home',
+          { method: 'GET', credentials: 'include', headers: { Accept: 'text/html,*/*' } },
+          8000,
+        );
+        if (homeRes.ok) {
+          const html = await homeRes.text();
+          // A) Legacy client-web bundle discovery
+          const legacyUrls = Array.from(
+            new Set(
+              [
+                ...html.matchAll(
+                  /https:\\/\\/abs\\.twimg\\.com\\/responsive-web\\/client-web(?:-[a-z]+)?\\/(?:main|api)\\.[A-Za-z0-9_-]+\\.js/g,
+                ),
+              ].map((m) => m[0]),
+            ),
+          ).slice(0, 2);
+          if (legacyUrls.length > 0) {
+            detectedMode = 'legacy';
+            for (const url of legacyUrls) {
+              await scanBundleUrl(url, 0);
+            }
+          }
+
+          // B) Modern x-web Relay bundle discovery
+          homeScripts = extractXWebScriptUrls(html);
+          if (homeScripts.length > 0 && detectedMode !== 'legacy') {
+            detectedMode = 'relay';
+            const entryUrl = homeScripts.find((u) => /\\/entry-client[^/]*\\.js$/.test(u)) || homeScripts[0];
+            const xWebBase = entryUrl.replace(/\\/(?:assets\\/)?[^/]+\\.js$/, '/');
+            const assetsBase = xWebBase + 'assets/';
+            const entryText = await scanBundleUrl(entryUrl, 0);
+            const sdRel = entryText.match(/assets\\/startup-dynamic-[A-Za-z0-9_-]+\\.js/)?.[0];
+            if (sdRel) {
+              const sdText = await scanBundleUrl(xWebBase + sdRel, 0);
+              if (sdText) {
+                const routeLoaders = extractXWebRouteChunksFromStartupDynamic(sdText, [
+                  'j(\`/search\`)',
+                  'j("/search")',
+                  'j(\`/$username/_profile/\`)',
+                  'j("/$username/_profile/")',
+                  'j(\`/i/status/$tweetId\`)',
+                  'j("/i/status/$tweetId")',
+                ]);
+                await mapWithConcurrency(routeLoaders, 4, async (loaderFile) => {
+                  await scanBundleUrl(assetsBase + loaderFile, 1, assetsBase);
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // C) x-web 页面级补全发现：若 UserOriginalsTimeline 或 TweetDetail 尚未发现，从具体页面 modulepreload 精准扫描
+      if (detectedMode === 'relay' || Object.values(mergedOps).some((op) => op?.format === 'relay')) {
+        detectedMode = 'relay';
+        const homeScriptSet = new Set(homeScripts);
+
+        const allowProfileNow = !profileAttemptedAt || Date.now() - profileAttemptedAt >= X_GRAPHQL_FAIL_COOLDOWN_MS;
+        if (!mergedOps.UserOriginalsTimeline?.queryId && selfHandle && allowProfileNow) {
+          profileAttemptedAt = Date.now();
+          try {
+            const profRes = await fetchWithTimeout(
+              \`https://x.com/\${encodeURIComponent(selfHandle)}\`,
+              { method: 'GET', credentials: 'include', headers: { Accept: 'text/html,*/*' } },
+              8000,
+            );
+            if (profRes.ok) {
+              const profHtml = await profRes.text();
+              const profScripts = extractXWebScriptUrls(profHtml).filter(
+                (u) => u.includes('/assets/') && !u.includes('/startup') && !homeScriptSet.has(u) && !scannedUrls.has(u),
+              );
+              let foundProfileOp = false;
+              await mapWithConcurrency(profScripts.slice(0, 24), 6, async (u) => {
+                if (foundProfileOp) return;
+                await scanBundleUrl(u, 0);
+                if (mergedOps.UserOriginalsTimeline?.queryId) foundProfileOp = true;
+              });
+            }
+          } catch {
+            // ignore profile html discovery error
+          }
+        }
+
+        const allowStatusNow = !statusAttemptedAt || Date.now() - statusAttemptedAt >= X_GRAPHQL_FAIL_COOLDOWN_MS;
+        if (!mergedOps.TweetDetail?.queryId && sampleTweetId && allowStatusNow) {
+          statusAttemptedAt = Date.now();
+          try {
+            const statusPageUrl = selfHandle
+              ? \`https://x.com/\${encodeURIComponent(selfHandle)}/status/\${encodeURIComponent(sampleTweetId)}\`
+              : \`https://x.com/i/status/\${encodeURIComponent(sampleTweetId)}\`;
+            const statusRes = await fetchWithTimeout(
+              statusPageUrl,
+              { method: 'GET', credentials: 'include', headers: { Accept: 'text/html,*/*' } },
+              8000,
+            );
+            if (statusRes.ok) {
+              const statusHtml = await statusRes.text();
+              const statusScripts = extractXWebScriptUrls(statusHtml).filter(
+                (u) => u.includes('/assets/') && !u.includes('/startup') && !homeScriptSet.has(u) && !scannedUrls.has(u),
+              );
+              let foundDetailOp = false;
+              await mapWithConcurrency(statusScripts.slice(0, 24), 6, async (u) => {
+                if (foundDetailOp) return;
+                await scanBundleUrl(u, 0);
+                if (mergedOps.TweetDetail?.queryId) foundDetailOp = true;
+              });
+            }
+          } catch {
+            // ignore status html discovery error
+          }
+        }
+      }
+    } catch {
+      // ignore discovery error; REST v2 results remain intact
+    }
+
+    const foundAny = Object.keys(mergedOps).length > 0;
+    const inferredMode =
+      detectedMode ||
+      (Object.values(mergedOps).some((op) => op?.format === 'relay')
+        ? 'relay'
+        : foundAny
+          ? 'legacy'
+          : '');
+    xGraphqlCache = {
+      ops: mergedOps,
+      fetchedAt: foundAny ? Date.now() : xGraphqlCache.fetchedAt,
+      lastAttemptAt: Date.now(),
+      homeAttemptedAt,
+      profileAttemptedAt,
+      statusAttemptedAt,
+      mode: inferredMode,
+    };
+    if (foundAny) {
+      await persistXGraphQLCache();
+    }
+    return xGraphqlCache.ops;
+  };
+
+  xGraphqlDiscoveryPromise = runDiscovery().finally(() => {
+    xGraphqlDiscoveryPromise = null;
+  });
+  return xGraphqlDiscoveryPromise;
 }
 
 function buildXGraphQLFeatures(featureSwitches) {
@@ -2008,21 +2456,42 @@ function buildXGraphQLFeatures(featureSwitches) {
   return features;
 }
 
-async function callXGraphQLQuery(opName, variables, headers) {
-  const ops = await discoverXGraphQLOps();
+async function callXGraphQLQuery(opName, variables, headers, discoveryHints = {}) {
+  const ops = await discoverXGraphQLOps({ ...discoveryHints, neededOps: [opName] });
   const op = ops[opName];
   if (!op?.queryId) return { ok: false, status: 0, data: null, skipped: 'no_query_id' };
   const params = new URLSearchParams();
-  params.set('variables', JSON.stringify(variables));
-  params.set('features', JSON.stringify(buildXGraphQLFeatures(op.featureSwitches)));
-  if (Array.isArray(op.fieldToggles) && op.fieldToggles.length > 0) {
-    const toggles = {};
-    for (const k of op.fieldToggles) toggles[k] = false;
-    params.set('fieldToggles', JSON.stringify(toggles));
+  if (op.format === 'relay') {
+    const relayVars = { ...variables };
+    if (Array.isArray(op.providedVariables)) {
+      for (const pvKey of op.providedVariables) {
+        if (!(pvKey in relayVars)) {
+          relayVars[pvKey] = pvKey.toLowerCase().includes('viewerisloggedin');
+        }
+      }
+    }
+    params.set('variables', JSON.stringify(relayVars));
+  } else {
+    params.set('variables', JSON.stringify(variables));
+    params.set('features', JSON.stringify(buildXGraphQLFeatures(op.featureSwitches)));
+    if (Array.isArray(op.fieldToggles) && op.fieldToggles.length > 0) {
+      const toggles = {};
+      for (const k of op.fieldToggles) toggles[k] = false;
+      params.set('fieldToggles', JSON.stringify(toggles));
+    }
   }
   const url = \`https://x.com/i/api/graphql/\${encodeURIComponent(op.queryId)}/\${encodeURIComponent(opName)}?\${params.toString()}\`;
   try {
-    return await fetchJsonWithTimeout(url, { credentials: 'include', headers }, 10000);
+    const res = await fetchJsonWithTimeout(url, { credentials: 'include', headers }, 10000);
+    if (res.ok && res.data && !res.data.data && Array.isArray(res.data.errors) && res.data.errors.length > 0) {
+      return {
+        ok: false,
+        status: res.status,
+        data: res.data,
+        error: String(res.data.errors[0]?.message || 'graphql_error'),
+      };
+    }
+    return res;
   } catch (err) {
     return { ok: false, status: 0, data: null, error: err instanceof Error ? err.message : String(err) };
   }
@@ -2035,6 +2504,7 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf, preR
   }
 
   await ensurePlatformHeaderRules();
+  await hydrateXGraphQLCache();
   const headers = {
     Accept: '*/*',
     authorization: X_WEB_PUBLIC_BEARER,
@@ -2057,6 +2527,8 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf, preR
     ownRootCount: 0,
     conversationsQueried: 0,
     graphqlUsed: [],
+    graphqlMode: xGraphqlCache.mode || 'none',
+    discoveredOps: Object.keys(xGraphqlCache.ops),
   };
 
   async function fetchPaginatedRestTimeline(baseUrl, sourceKey, maxPages, cursorTypes) {
@@ -2087,7 +2559,7 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf, preR
       succeeded = true;
       anySourceSucceeded = true;
       pagesFetched += 1;
-      const { rawCount, addedCount, oldestCreatedMs } = collectXTweetsFromGlobalObjects(
+      const { rawCount, addedCount, oldestEntryMs } = collectXTweetsFromGlobalObjects(
         res.data,
         tweetsMap,
         usersMap,
@@ -2095,7 +2567,7 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf, preR
       );
       totalRaw += rawCount;
       totalAdded += addedCount;
-      if (rawCount === 0 || (Number.isFinite(oldestCreatedMs) && oldestCreatedMs < cutoffMs)) {
+      if (rawCount === 0 || (Number.isFinite(oldestEntryMs) && oldestEntryMs < cutoffMs)) {
         break;
       }
       const nextCursors = extractXCursors(res.data, cursorTypes);
@@ -2108,7 +2580,7 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf, preR
     return { succeeded, status: lastStatus, pages: pagesFetched, raw: totalRaw, added: totalAdded };
   }
 
-  // 1) 并行拉取 notifications/mentions.json 与 notifications/all.json（合并去重 + Bottom 游标翻页，不再命中第一个就 break）
+  // 1) 并行拉取 notifications/mentions.json 与 notifications/all.json（合并去重 + Bottom 游标翻页）
   const [mentionsStat, allStat] = await Promise.all([
     fetchPaginatedRestTimeline(X_RECEIVED_REPLY_ENDPOINTS[0], 'mentions', 3, ['Bottom']),
     fetchPaginatedRestTimeline(X_RECEIVED_REPLY_ENDPOINTS[1], 'all', 3, ['Bottom']),
@@ -2162,30 +2634,67 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf, preR
     if (typeof onSelfHandle === 'function') onSelfHandle(selfHandle);
   }
 
+  // 提取任意一条已有推文 ID 作为后续 x-web TweetDetail 发现线索
+  const findSampleTweetId = () => {
+    for (const tw of tweetsMap.values()) {
+      if (session.selfUserId && tw.user_id_str === session.selfUserId && tw.id_str) return tw.id_str;
+    }
+    for (const tw of tweetsMap.values()) {
+      if (tw.in_reply_to_status_id_str) return tw.in_reply_to_status_id_str;
+      if (tw.id_str) return tw.id_str;
+    }
+    return '';
+  };
+
   // 3) 实时搜索 to:<selfHandle> -from:<selfHandle>（绕过 X 通知质量过滤器/认证优先过滤）
   if (selfHandle) {
     const searchQuery = \`to:\${selfHandle} -from:\${selfHandle}\`;
-    const searchUrl = \`\${X_SEARCH_ADAPTIVE_URL}?\${X_COMMON_TIMELINE_PARAMS}&tweet_search_mode=live&query_source=typed_query&count=40&q=\${encodeURIComponent(searchQuery)}\`;
-    const searchStat = await fetchPaginatedRestTimeline(searchUrl, 'search', 2, ['Bottom']);
+    let searchStat = { succeeded: false, status: 0, pages: 0, raw: 0, added: 0 };
+    const skipDeadRestSearch = xGraphqlCache.mode === 'relay' && Boolean(xGraphqlCache.ops.SearchByRawQuery?.queryId);
+    if (!skipDeadRestSearch) {
+      const searchUrl = \`\${X_SEARCH_ADAPTIVE_URL}?\${X_COMMON_TIMELINE_PARAMS}&tweet_search_mode=live&query_source=typed_query&count=40&q=\${encodeURIComponent(searchQuery)}\`;
+      searchStat = await fetchPaginatedRestTimeline(searchUrl, 'search', 2, ['Bottom']);
+    }
     trace.sources.search = searchStat;
     if (!searchStat.succeeded) {
-      const gqlSearch = await callXGraphQLQuery(
-        'SearchTimeline',
-        {
-          rawQuery: searchQuery,
-          count: 40,
-          querySource: 'typed_query',
-          product: 'Latest',
-        },
-        headers,
-      );
-      if (gqlSearch.ok && gqlSearch.data) {
-        anySourceSucceeded = true;
-        trace.graphqlUsed.push('SearchTimeline');
-        const stats = collectXTweetsFromGraphQL(gqlSearch.data, tweetsMap, usersMap, 'search');
-        trace.sources.graphqlSearch = { status: gqlSearch.status, ...stats };
+      const ops = await discoverXGraphQLOps({ selfHandle, sampleTweetId: findSampleTweetId() });
+      const searchOpName = ops.SearchByRawQuery?.queryId
+        ? 'SearchByRawQuery'
+        : ops.SearchTimeline?.queryId
+          ? 'SearchTimeline'
+          : '';
+      if (searchOpName) {
+        const searchVars =
+          searchOpName === 'SearchByRawQuery'
+            ? {
+                rawQuery: searchQuery,
+                count: 40,
+                cursor: null,
+                product: 'Latest',
+                querySource: 'typed_query',
+                withMediaGridTweet: false,
+              }
+            : {
+                rawQuery: searchQuery,
+                count: 40,
+                querySource: 'typed_query',
+                product: 'Latest',
+              };
+        const gqlSearch = await callXGraphQLQuery(searchOpName, searchVars, headers, { selfHandle });
+        if (gqlSearch.ok && gqlSearch.data) {
+          anySourceSucceeded = true;
+          trace.graphqlUsed.push(searchOpName);
+          const stats = collectXTweetsFromGraphQL(gqlSearch.data, tweetsMap, usersMap, 'search');
+          trace.sources.graphqlSearch = { op: searchOpName, status: gqlSearch.status, ...stats };
+        } else {
+          trace.sources.graphqlSearch = {
+            op: searchOpName,
+            status: gqlSearch.status || 0,
+            ...(gqlSearch.error ? { error: gqlSearch.error } : {}),
+          };
+        }
       } else {
-        trace.sources.graphqlSearch = { status: gqlSearch.status || 0 };
+        trace.sources.graphqlSearch = { status: 0 };
       }
     }
   }
@@ -2193,31 +2702,60 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf, preR
   // 4) 拉取博主近期原帖列表 + 逐帖拉取对话回复（覆盖通知漏推送、搜索未索引及楼中楼回复）
   const ownTweetIds = new Set();
   if (session.selfUserId) {
-    const profileUrl = \`https://x.com/i/api/2/timeline/profile/\${encodeURIComponent(session.selfUserId)}.json?\${X_COMMON_TIMELINE_PARAMS}&include_tweet_replies=false&count=20\`;
-    const profileStat = await fetchPaginatedRestTimeline(profileUrl, 'profile', 1, ['Bottom']);
+    let profileStat = { succeeded: false, status: 0, pages: 0, raw: 0, added: 0 };
+    const skipDeadRestProfile =
+      xGraphqlCache.mode === 'relay' && Boolean(xGraphqlCache.ops.UserOriginalsTimeline?.queryId) && Boolean(selfHandle);
+    if (!skipDeadRestProfile) {
+      const profileUrl = \`https://x.com/i/api/2/timeline/profile/\${encodeURIComponent(session.selfUserId)}.json?\${X_COMMON_TIMELINE_PARAMS}&include_tweet_replies=false&count=20\`;
+      profileStat = await fetchPaginatedRestTimeline(profileUrl, 'profile', 1, ['Bottom']);
+    }
     trace.sources.profile = profileStat;
 
     const hasOwnFromRest = Array.from(tweetsMap.values()).some((tw) => tw.user_id_str === session.selfUserId);
     if (!profileStat.succeeded || !hasOwnFromRest) {
-      const gqlProfile = await callXGraphQLQuery(
-        'UserTweets',
-        {
-          userId: session.selfUserId,
-          count: 20,
-          includePromotedContent: false,
-          withQuickPromoteEligibilityTweetFields: false,
-          withVoice: true,
-          withV2Timeline: true,
-        },
-        headers,
-      );
-      if (gqlProfile.ok && gqlProfile.data) {
-        anySourceSucceeded = true;
-        trace.graphqlUsed.push('UserTweets');
-        const stats = collectXTweetsFromGraphQL(gqlProfile.data, tweetsMap, usersMap, 'profile');
-        trace.sources.graphqlProfile = { status: gqlProfile.status, ...stats };
+      const ops = await discoverXGraphQLOps({
+        selfHandle,
+        sampleTweetId: findSampleTweetId(),
+        neededOps: selfHandle ? ['UserOriginalsTimeline'] : [],
+      });
+      const profileOpName =
+        ops.UserOriginalsTimeline?.queryId && selfHandle
+          ? 'UserOriginalsTimeline'
+          : ops.UserTweets?.queryId
+            ? 'UserTweets'
+            : '';
+      if (profileOpName) {
+        const profileVars =
+          profileOpName === 'UserOriginalsTimeline'
+            ? {
+                count: 20,
+                cursor: null,
+                screenName: selfHandle,
+                sortByMostLiked: false,
+              }
+            : {
+                userId: session.selfUserId,
+                count: 20,
+                includePromotedContent: false,
+                withQuickPromoteEligibilityTweetFields: false,
+                withVoice: true,
+                withV2Timeline: true,
+              };
+        const gqlProfile = await callXGraphQLQuery(profileOpName, profileVars, headers, { selfHandle });
+        if (gqlProfile.ok && gqlProfile.data) {
+          anySourceSucceeded = true;
+          trace.graphqlUsed.push(profileOpName);
+          const stats = collectXTweetsFromGraphQL(gqlProfile.data, tweetsMap, usersMap, 'profile');
+          trace.sources.graphqlProfile = { op: profileOpName, status: gqlProfile.status, ...stats };
+        } else {
+          trace.sources.graphqlProfile = {
+            op: profileOpName,
+            status: gqlProfile.status || 0,
+            ...(gqlProfile.error ? { error: gqlProfile.error } : {}),
+          };
+        }
       } else {
-        trace.sources.graphqlProfile = { status: gqlProfile.status || 0 };
+        trace.sources.graphqlProfile = { status: 0 };
       }
     }
 
@@ -2258,49 +2796,75 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf, preR
     trace.ownRootCount = ownTweetIds.size;
     trace.conversationsQueried = rootIdsToFetch.length;
 
+    // 拿到明确的原帖 ID 后，若 TweetDetail 尚未发现，先一次性发现（避免在并发循环里重复触发）
+    if (rootIdsToFetch.length > 0 && !xGraphqlCache.ops.TweetDetail?.queryId) {
+      await discoverXGraphQLOps({
+        selfHandle,
+        sampleTweetId: rootIdsToFetch[0],
+        neededOps: ['TweetDetail'],
+      });
+    }
+
     let convRestOk = 0;
     let convGqlOk = 0;
     let convAdded = 0;
     const CONV_CONCURRENCY = 3;
     const CONV_CURSOR_TYPES = ['Bottom', 'ShowMore', 'ShowMoreThreads', 'ShowMoreThreadsPrompt'];
+    const skipDeadRestConv = xGraphqlCache.mode === 'relay' && Boolean(xGraphqlCache.ops.TweetDetail?.queryId);
 
     for (let i = 0; i < rootIdsToFetch.length; i += CONV_CONCURRENCY) {
       const chunk = rootIdsToFetch.slice(i, i + CONV_CONCURRENCY);
       await Promise.all(
         chunk.map(async (rootId) => {
-          const convUrl = \`https://x.com/i/api/2/timeline/conversation/\${encodeURIComponent(rootId)}.json?\${X_COMMON_TIMELINE_PARAMS}&count=40&referrer=tweet\`;
-          const convStat = await fetchPaginatedRestTimeline(convUrl, 'conversation', 2, CONV_CURSOR_TYPES);
-          if (convStat.succeeded) {
-            convRestOk += 1;
-            convAdded += convStat.added;
-            return;
+          if (!skipDeadRestConv) {
+            const convUrl = \`https://x.com/i/api/2/timeline/conversation/\${encodeURIComponent(rootId)}.json?\${X_COMMON_TIMELINE_PARAMS}&count=40&referrer=tweet\`;
+            const convStat = await fetchPaginatedRestTimeline(convUrl, 'conversation', 2, CONV_CURSOR_TYPES);
+            if (convStat.succeeded) {
+              convRestOk += 1;
+              convAdded += convStat.added;
+              return;
+            }
           }
-          // REST 对话接口不可用时，回退至 GraphQL TweetDetail（按 Recency 最新回复排序）
+          // REST 对话接口不可用或处于 x-web Relay 模式时，调用 GraphQL TweetDetail（按 Recency 最新回复排序）
+          const detailOp = xGraphqlCache.ops.TweetDetail;
+          if (!detailOp?.queryId) return;
+          const isRelayDetail = detailOp.format === 'relay';
           const usedGqlCursors = new Set();
           let cursor = '';
           for (let page = 0; page < 2; page += 1) {
-            const vars = {
-              focalTweetId: String(rootId),
-              with_rux_injections: false,
-              rankingMode: 'Recency',
-              includePromotedContent: false,
-              withCommunity: true,
-              withQuickPromoteEligibilityTweetFields: false,
-              withBirdwatchNotes: false,
-              withVoice: true,
-            };
-            if (cursor) {
-              vars.cursor = cursor;
-              vars.referrer = 'tweet';
-            }
-            const gqlDetail = await callXGraphQLQuery('TweetDetail', vars, headers);
+            const vars = isRelayDetail
+              ? {
+                  focalTweetId: String(rootId),
+                  rankingMode: 'Recency',
+                  referrer: 'tweet',
+                  withFocalTweet: true,
+                  withRuxInjections: false,
+                  cursor: cursor || null,
+                  controllerData: null,
+                  ruxContext: null,
+                }
+              : {
+                  focalTweetId: String(rootId),
+                  with_rux_injections: false,
+                  rankingMode: 'Recency',
+                  includePromotedContent: false,
+                  withCommunity: true,
+                  withQuickPromoteEligibilityTweetFields: false,
+                  withBirdwatchNotes: false,
+                  withVoice: true,
+                  ...(cursor ? { cursor, referrer: 'tweet' } : {}),
+                };
+            const gqlDetail = await callXGraphQLQuery('TweetDetail', vars, headers, {
+              selfHandle,
+              sampleTweetId: String(rootId),
+            });
             if (!gqlDetail.ok || !gqlDetail.data) break;
             anySourceSucceeded = true;
             if (page === 0) {
               convGqlOk += 1;
               if (!trace.graphqlUsed.includes('TweetDetail')) trace.graphqlUsed.push('TweetDetail');
             }
-            const stats = collectXTweetsFromGraphQL(gqlDetail.data, tweetsMap, usersMap, 'conversation');
+            const stats = collectXTweetsFromGraphQL(gqlDetail.data, tweetsMap, usersMap, 'conversation', String(rootId));
             convAdded += stats.addedCount;
             const nextCursors = extractXCursors(gqlDetail.data, CONV_CURSOR_TYPES);
             const next = nextCursors.find((c) => !usedGqlCursors.has(c.value));
@@ -2313,6 +2877,9 @@ async function fetchXReceivedReplies(windowHours, onSelfHandle, cachedSelf, preR
     }
     trace.sources.conversations = { restOk: convRestOk, gqlOk: convGqlOk, added: convAdded };
   }
+
+  trace.graphqlMode = xGraphqlCache.mode || 'none';
+  trace.discoveredOps = Object.keys(xGraphqlCache.ops);
 
   if (!anySourceSucceeded) {
     appendDebugLog('warn', 'x', 'x.fetch_trace', { ...trace, failed: lastFail || 'all_sources_failed' });
@@ -10069,7 +10636,7 @@ switchPage(PAGE_TITLE_KEYS[initialHash] ? initialHash : 'queue');
 refreshState(true);
 `;
 
-  const readmeMd = `# 喷子杀手 / Troller Breaker Chrome Extension (v1.1.3 · BYOK)
+  const readmeMd = `# 喷子杀手 / Troller Breaker Chrome Extension (v1.1.4 · BYOK)
 
 > 不是为了“审查”，而是为了维护讨论，拒绝阴阳怪气。  
 > Built to protect real discussions—not to censor different opinions.
@@ -10102,7 +10669,7 @@ refreshState(true);
     {
       path: 'manifest.json',
       language: 'json',
-      description: 'Chrome Manifest V3 插件清单（v1.1.3，支持微博 / X / 即刻 / Threads、多 AI 模型与六语界面）',
+      description: 'Chrome Manifest V3 插件清单（v1.1.4，支持微博 / X / 即刻 / Threads、多 AI 模型与六语界面）',
       content: manifestJson,
     },
     {
@@ -10163,7 +10730,7 @@ refreshState(true);
     {
       path: 'README.md',
       language: 'markdown',
-      description: 'v1.1.3 多语言安装与使用说明',
+      description: 'v1.1.4 多语言安装与使用说明',
       content: readmeMd,
     },
   ];

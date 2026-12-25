@@ -92,14 +92,14 @@ test('buildClientExtensionZipBytes and buildClientExtensionZipBlob package compl
   assert.ok(bgText.includes('"pollIntervalMinutes": 10'));
 
   const manifestObj = JSON.parse(await loaded.file('manifest.json')!.async('string'));
-  assert.equal(manifestObj.version, '1.1.3');
+  assert.equal(manifestObj.version, '1.1.4');
 
   const blob = await buildClientExtensionZipBlob(policyPatch);
   assert.equal(blob.type, 'application/zip');
   assert.ok(blob.size > 10_000);
 });
 
-test('CWS v1.1.3 launch kit documents, character limits, and bundled 128px icon are publish-ready', async () => {
+test('CWS v1.1.4 launch kit documents, character limits, and bundled 128px icon are publish-ready', async () => {
   const {
     CWS_KIT_VERSION,
     CWS_LAUNCH_KIT,
@@ -108,15 +108,15 @@ test('CWS v1.1.3 launch kit documents, character limits, and bundled 128px icon 
     getCwsStoreIconBlob,
   } = await import('./cwsLaunchKit');
 
-  assert.equal(CWS_KIT_VERSION, '1.1.3');
-  assert.equal(CWS_LAUNCH_KIT.version, '1.1.3');
+  assert.equal(CWS_KIT_VERSION, '1.1.4');
+  assert.equal(CWS_LAUNCH_KIT.version, '1.1.4');
   assert.ok(CWS_LAUNCH_KIT.listing.zh.name.length <= 75);
   assert.ok(CWS_LAUNCH_KIT.listing.en.name.length <= 75);
   assert.ok(CWS_LAUNCH_KIT.listing.zh.summary.length <= 132);
   assert.ok(CWS_LAUNCH_KIT.listing.en.summary.length <= 132);
 
   const listingMd = buildCwsStoreListingMarkdown();
-  assert.ok(listingMd.includes('v1.1.3'));
+  assert.ok(listingMd.includes('v1.1.4'));
   assert.ok(listingMd.includes('Threads'));
   assert.ok(listingMd.includes('Hide for everyone'));
   assert.ok(listingMd.includes('assets/en/screenshot-1-queue-1280x800.png'));
@@ -140,7 +140,7 @@ test('CWS v1.1.3 launch kit documents, character limits, and bundled 128px icon 
   const fs = await import('node:fs');
   const privacyHtml = fs.readFileSync('docs/privacy.html', 'utf8');
   assert.ok(privacyHtml.includes('Troller Breaker'));
-  assert.ok(privacyHtml.includes('v1.1.3'));
+  assert.ok(privacyHtml.includes('v1.1.4'));
   assert.ok(privacyHtml.includes('Threads'));
   assert.ok(privacyHtml.includes('threads.com'));
   assert.ok(privacyHtml.toLowerCase().includes('hide for everyone'));
@@ -152,7 +152,7 @@ test('CWS v1.1.3 launch kit documents, character limits, and bundled 128px icon 
   assert.ok(privacyHtml.includes('Gemini Decision'));
 
   const indexHtml = fs.readFileSync('docs/index.html', 'utf8');
-  assert.ok(indexHtml.includes('v1.1.3'));
+  assert.ok(indexHtml.includes('v1.1.4'));
   assert.ok(indexHtml.includes('Threads'));
   assert.ok(indexHtml.includes('Hide for everyone'));
   assert.ok(indexHtml.includes('对所有人隐藏'));

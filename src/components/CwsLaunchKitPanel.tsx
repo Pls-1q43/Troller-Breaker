@@ -151,7 +151,7 @@ export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
       <div className="px-6 py-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="space-y-1">
           <h3 className="text-base font-semibold text-slate-900">
-            Chrome Web Store 公开上架材料包（v1.1.3 · 仅本地下载，不上传 GitHub）
+            Chrome Web Store 公开上架材料包（v1.1.4 · 仅本地下载，不上传 GitHub）
           </h3>
           <p className="text-xs text-slate-500 leading-relaxed">
             所有 CWS 提交文档、审核指引、宣传图与 1280×800 截图均在浏览器本地实时打包生成，不会写入 GitHub 仓库。点击右侧按钮可一键下载完整提交包。
@@ -248,7 +248,7 @@ export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs border border-slate-200 rounded-lg p-4 bg-slate-50/60">
               <div className="space-y-1">
                 <span className="text-slate-500">Visibility（可见性）</span>
-                <div className="font-semibold text-slate-900">Public（公开上架 · v1.1.3）</div>
+                <div className="font-semibold text-slate-900">Public（公开上架 · v1.1.4）</div>
               </div>
               <div className="space-y-1">
                 <span className="text-slate-500">Category（分类）</span>
@@ -430,7 +430,7 @@ export function CwsLaunchKitPanel({ policy }: CwsLaunchKitPanelProps) {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-slate-600">
-                已写入 <span className="font-mono text-slate-900">.github/workflows/cws-publish.yml</span>。首次审核通过并在 GitHub Secrets 配置好 <span className="font-mono text-slate-900">CWS_EXTENSION_ID / CWS_PUBLISHER_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN</span> 后，推送 <span className="font-mono text-slate-900">git tag v1.1.3</span> 即可自动上传并发布。
+                已写入 <span className="font-mono text-slate-900">.github/workflows/cws-publish.yml</span>。首次审核通过并在 GitHub Secrets 配置好 <span className="font-mono text-slate-900">CWS_EXTENSION_ID / CWS_PUBLISHER_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN</span> 后，推送 <span className="font-mono text-slate-900">git tag v1.1.4</span> 即可自动上传并发布。
               </p>
               <CopyBtn
                 id="actions-yml"
