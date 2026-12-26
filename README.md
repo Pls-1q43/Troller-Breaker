@@ -211,4 +211,4 @@ Or launch the local web studio (`npm run dev`), open `http://localhost:3000`, sw
 - **Author**: [@评论尸](https://x.com/JeffreyCalm)
 - **Blog**: [https://1q43.blog](https://1q43.blog)
 - **X (Twitter)**: [https://x.com/JeffreyCalm](https://x.com/JeffreyCalm)
-- **License**: [MIT](./LICENSE)
+- **License**: [MITNC-1.0 (MIT + NO CLAUDE License)](./LICENSE)
