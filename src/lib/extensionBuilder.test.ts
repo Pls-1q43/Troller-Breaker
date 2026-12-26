@@ -292,6 +292,7 @@ test('buildExtensionFiles produces a v1.1.4 multi-provider i18n BYOK MV3 extensi
     'queuePrevPageBtn',
     'queueNextPageBtn',
     'languageSelect',
+    'obLangSelect',
     'providerSelect',
     'providerModelInput',
     'providerBaseUrlInput',
@@ -4976,13 +4977,15 @@ test('options.js memoizes applyDomI18n, renders only active tab on refreshState,
   await (ctx.switchPage as (p: string) => unknown)('queue');
   assert.equal(counts.queue, 2, 'Hidden queue tab re-rendered in new language upon opening');
 
-  // 5) Switching language via obLangToggleBtn updates active tab and marks hidden tabs dirty.
-  const obLangBtn = elements.get('obLangToggleBtn')!;
-  for (const fn of obLangBtn.listeners.click || []) {
-    await fn({});
+  // 5) Switching language via obLangSelect updates active tab and marks hidden tabs dirty.
+  const obLangSelect = elements.get('obLangSelect')!;
+  obLangSelect.value = 'ja';
+  for (const fn of obLangSelect.listeners.change || []) {
+    await fn({ target: obLangSelect });
   }
   assert.equal(applyDomCalls, 3);
-  assert.equal(counts.queue, 3, 'Active queue tab updated immediately on obLangToggleBtn click');
+  assert.equal(counts.queue, 3, 'Active queue tab updated immediately on obLangSelect change');
+  assert.equal(obLangSelect.value, 'ja', 'obLangSelect should reflect the newly selected locale');
   await (ctx.switchPage as (p: string) => unknown)('logs');
   assert.equal(counts.logs, 2, 'Hidden logs tab re-rendered in new language upon opening');
 });

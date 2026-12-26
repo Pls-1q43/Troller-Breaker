@@ -156,10 +156,14 @@ test('CWS v1.1.4 launch kit documents, character limits, and bundled 128px icon 
   assert.ok(indexHtml.includes('Threads'));
   assert.ok(indexHtml.includes('Hide for everyone'));
   assert.ok(indexHtml.includes('对所有人隐藏'));
-  assert.ok(indexHtml.includes('繁體中文'));
-  assert.ok(indexHtml.includes('Tiếng Việt'));
-  assert.ok(indexHtml.includes('日本語'));
-  assert.ok(indexHtml.includes('한국어'));
+  assert.ok(indexHtml.includes('id="lang-select"'));
+  assert.equal(indexHtml.includes('class="lang-switch"'), false);
+  assert.ok(indexHtml.includes('<option value="zh">简体中文</option>'));
+  assert.ok(indexHtml.includes('<option value="zh-TW">繁體中文</option>'));
+  assert.ok(indexHtml.includes('<option value="en">English</option>'));
+  assert.ok(indexHtml.includes('<option value="vi">Tiếng Việt</option>'));
+  assert.ok(indexHtml.includes('<option value="ja">日本語</option>'));
+  assert.ok(indexHtml.includes('<option value="ko">한국어</option>'));
   assert.ok(indexHtml.includes('評論區，'));
   assert.ok(indexHtml.includes('评论区，'));
   assert.ok(indexHtml.includes('留给好好说话的人。'));

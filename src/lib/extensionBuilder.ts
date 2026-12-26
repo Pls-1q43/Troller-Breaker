@@ -7948,7 +7948,24 @@ if (typeof requestAnimationFrame === 'function') {
           </div>
           <div class="ob-topbar-right">
             <span id="obStepProgress" class="ob-step-meta mono">第 1 / 4 步</span>
-            <button id="obLangToggleBtn" type="button" class="btn btn-outline btn-sm">EN</button>
+            <div class="ob-lang-wrap">
+              <svg class="ob-lang-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <path d="M2 12h20"></path>
+                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+              </svg>
+              <select id="obLangSelect" class="ob-lang-select" aria-label="Language">
+                <option value="zh">简体中文</option>
+                <option value="zh-TW">繁體中文</option>
+                <option value="en">English</option>
+                <option value="vi">Tiếng Việt</option>
+                <option value="ja">日本語</option>
+                <option value="ko">한국어</option>
+              </select>
+              <svg class="ob-lang-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6"></path>
+              </svg>
+            </div>
           </div>
         </div>
 
@@ -8542,8 +8559,41 @@ input[type="range"] { width: 100%; accent-color: #d93829; }
 .ob-logo { width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0; }
 .ob-brand-name { font-size: 15px; font-weight: 700; color: #0f172a; line-height: 1.2; }
 .ob-brand-sub { font-size: 11px; color: #64748b; }
-.ob-topbar-right { display: flex; align-items: center; gap: 10px; }
-.ob-step-meta { font-size: 12px; color: #64748b; }
+.ob-topbar-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.ob-step-meta { font-size: 12px; color: #64748b; white-space: nowrap; }
+.ob-lang-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.ob-lang-icon,
+.ob-lang-chevron {
+  position: absolute;
+  pointer-events: none;
+  color: #64748b;
+}
+.ob-lang-icon { left: 9px; }
+.ob-lang-chevron { right: 8px; }
+.ob-lang-select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: auto;
+  min-width: 112px;
+  height: 32px;
+  padding: 4px 26px 4px 28px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.ob-lang-select:hover { border-color: #94a3b8; background: #f8fafc; }
+.ob-lang-select:focus-visible { outline: 2px solid #d93829; outline-offset: 2px; border-color: #d93829; }
 .ob-progress-track {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -10437,8 +10487,8 @@ function loadObProviderInputs(providerId) {
 
 function renderOnboardingStep() {
   document.getElementById('obStepProgress').textContent = T('obStepProgress', { step: onboardingStep });
-  const OB_NEXT_LANG_LABELS = { zh: '繁體', 'zh-TW': 'EN', en: 'VI', vi: '日本語', ja: '한국어', ko: '简体' };
-  document.getElementById('obLangToggleBtn').textContent = OB_NEXT_LANG_LABELS[currentLang] || 'EN';
+  const obLangEl = document.getElementById('obLangSelect');
+  if (obLangEl) obLangEl.value = currentLang;
   for (let i = 1; i <= 4; i += 1) {
     const stepEl = document.getElementById('obStep' + i);
     if (stepEl) stepEl.hidden = i !== onboardingStep;
@@ -10575,12 +10625,12 @@ async function persistOnboardingChoice(skipped) {
   await refreshState();
 }
 
-document.getElementById('obLangToggleBtn').addEventListener('click', async () => {
-  const OB_LANG_ORDER = ['zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'];
-  const idx = OB_LANG_ORDER.indexOf(currentLang);
-  const nextLang = OB_LANG_ORDER[(idx + 1) % OB_LANG_ORDER.length];
+document.getElementById('obLangSelect').addEventListener('change', async (e) => {
+  const nextLang = e.target.value;
+  if (!['zh', 'zh-TW', 'en', 'vi', 'ja', 'ko'].includes(nextLang)) return;
   applyLanguage(nextLang);
   if (appState) {
+    if (appState.settings) appState.settings.language = nextLang;
     renderSidebarAndKpis();
     renderTabIfDirty(activePageId);
   }
