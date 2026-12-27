@@ -9,7 +9,7 @@ import { buildExtensionI18nJs, buildExtensionLocaleFiles } from './extensionI18n
 import type { ExtensionFileEntry, GuardPolicyConfig } from './types';
 
 /**
- * Generates the complete, publish-ready Manifest V3 Chrome Extension source files (v1.1.4)
+ * Generates the complete, publish-ready Manifest V3 Chrome Extension source files (v1.1.5)
  * supporting 微博 (weibo.com · delete), X (x.com · Hide reply), 即刻 (web.okjike.com · Collapse & Mute),
  * and Threads (threads.com · Hide for everyone)
  * with independent platform toggles & execution modes (清理模式 / 标记模式),
@@ -46,7 +46,7 @@ export function buildExtensionFiles(
       manifest_version: 3,
       default_locale: 'zh_CN',
       name: '__MSG_extName__',
-      version: '1.1.4',
+      version: '1.1.5',
       description: '__MSG_extDescription__',
       homepage_url: 'https://tb.1q43.blog',
       permissions: [
@@ -151,7 +151,7 @@ export function buildExtensionFiles(
 
   const defaultProvidersJson = JSON.stringify(DEFAULT_DECISION_PROVIDERS.providers, null, 2);
 
-  const backgroundJs = `// 喷子杀手 / Troller Breaker MV3 Service Worker (v1.1.4 · Weibo + X + Jike + Threads · Multi-Provider · i18n · BYOK)
+  const backgroundJs = `// 喷子杀手 / Troller Breaker MV3 Service Worker (v1.1.5 · Weibo + X + Jike + Threads · Multi-Provider · i18n · BYOK)
 // 1. Weibo: /ajax/message/cmt?subtype=0&page=1 (fetch), /ajax/statuses/destroyComment (delete)
 // 2. X: /i/api/2/notifications/mentions.json (fetch), GraphQL ModerateTweet (Hide reply)
 // 3. Jike: api.ruguoapp.com/1.0/notifications/list (fetch), /1.0/comments/hide + /1.0/notifications/stop (collapse & mute)
@@ -161,7 +161,7 @@ export function buildExtensionFiles(
 importScripts('i18n.js');
 
 const ALARM_NAME = 'MULTI_PLATFORM_GUARD_POLL';
-const EXTENSION_VERSION = '1.1.4';
+const EXTENSION_VERSION = '1.1.5';
 const POTENTIAL_TROLL_MIN_EXCLUSIVE = 3;
 const BATCH_CLEAN_CHUNK_SIZE = 10;
 const BATCH_CLEAN_DELAY_MS = 3000;
@@ -268,6 +268,7 @@ let threadsRuntimeCache = {
   fbDtsg: '',
   lsd: '',
   rev: '',
+  hasteSession: '',
   viewerUsername: '',
   viewerPk: '',
   lastHtml: '',
@@ -739,7 +740,7 @@ async function ensurePlatformHeaderRules() {
       ? { initiatorDomains: [chrome.runtime.id] }
       : {};
     await chrome.declarativeNetRequest.updateDynamicRules({
-      removeRuleIds: [1001, 1002, 1003, 1004, 1005, 1006, 1007],
+      removeRuleIds: [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009],
       addRules: [
         {
           id: 1001,
@@ -855,6 +856,38 @@ async function ensurePlatformHeaderRules() {
           },
           condition: {
             urlFilter: '||threads.net/activity',
+            resourceTypes: ['xmlhttprequest', 'other'],
+            ...initiatorCondition,
+          },
+        },
+        {
+          id: 1008,
+          priority: 1,
+          action: {
+            type: 'modifyHeaders',
+            requestHeaders: [
+              { header: 'Referer', operation: 'set', value: 'https://www.threads.com/' },
+              { header: 'Origin', operation: 'set', value: 'https://www.threads.com' },
+            ],
+          },
+          condition: {
+            urlFilter: '||threads.com/ajax/',
+            resourceTypes: ['xmlhttprequest', 'other'],
+            ...initiatorCondition,
+          },
+        },
+        {
+          id: 1009,
+          priority: 1,
+          action: {
+            type: 'modifyHeaders',
+            requestHeaders: [
+              { header: 'Referer', operation: 'set', value: 'https://www.threads.net/' },
+              { header: 'Origin', operation: 'set', value: 'https://www.threads.net' },
+            ],
+          },
+          condition: {
+            urlFilter: '||threads.net/ajax/',
             resourceTypes: ['xmlhttprequest', 'other'],
             ...initiatorCondition,
           },
@@ -3414,6 +3447,9 @@ function isThreadsHideSuccess(data) {
               v.hidden === true ||
               v.status === 'ok' ||
               v.success === true ||
+              (typeof v.__typename === 'string' &&
+                v.__typename.length > 0 &&
+                !/error/i.test(v.__typename)) ||
               v.id ||
               v.pk ||
               v.media)),
@@ -3431,7 +3467,8 @@ function isThreadsAlreadyHidden(data) {
     ? data.errors.map((e) => String(e?.message || e?.summary || e?.description || '')).join(' ')
     : '';
   const msg = String(data.message || data.error || data.error_message || '') + ' ' + errMsgs;
-  return /already\\s*hidden|已隐藏|not\\s*found|does\\s*not\\s*exist/i.test(msg);
+  if (/persisted\\s*query|query\\s*not\\s*found|invalid\\s*query|doc_id/i.test(msg)) return false;
+  return /already\\s*hidden|已隐藏|(?:media|reply|comment|post|object|target)\\s+(?:not\\s*found|does\\s*not\\s*exist)/i.test(msg);
 }
 
 function parseThreadsHtmlPage(html) {
@@ -3446,6 +3483,7 @@ function parseThreadsHtmlPage(html) {
   const revMatch =
     raw.match(/"server_revision":(\\d+)/) ||
     raw.match(/"client_revision":(\\d+)/);
+  const hasteSessionMatch = raw.match(/"haste_session":"([^"]+)"/);
   const viewerUserMatch = raw.match(/"viewer":\\{[^}]{0,400}"username":"([^"]+)"/);
   const viewerPkMatch = raw.match(/"viewer":\\{[^}]{0,400}"(?:pk|id)":"(\\d+)"/);
 
@@ -3496,6 +3534,7 @@ function parseThreadsHtmlPage(html) {
     fbDtsg: dtsgMatch ? dtsgMatch[1] : '',
     lsd: lsdMatch ? lsdMatch[1] : '',
     rev: revMatch ? revMatch[1] : '',
+    hasteSession: hasteSessionMatch ? hasteSessionMatch[1] : '',
     viewerUsername: viewerUserMatch ? viewerUserMatch[1] : '',
     viewerPk: viewerPkMatch ? viewerPkMatch[1] : '',
     jsonScriptCount: jsonBlocks.length,
@@ -4313,12 +4352,13 @@ async function fetchThreadsReceivedReplies(windowHours, preResolvedSession = nul
       parsedPage.viewerPk || preloaderViewerUser?.pk || preloaderViewerUser?.id || '',
     ).trim();
 
-    if (parsedPage.fbDtsg || parsedPage.lsd || resolvedViewerUsername) {
+    if (parsedPage.fbDtsg || parsedPage.lsd || parsedPage.hasteSession || resolvedViewerUsername) {
       threadsRuntimeCache = {
         origin: primaryOrigin,
         fbDtsg: parsedPage.fbDtsg || threadsRuntimeCache.fbDtsg,
         lsd: parsedPage.lsd || threadsRuntimeCache.lsd,
         rev: parsedPage.rev || threadsRuntimeCache.rev,
+        hasteSession: parsedPage.hasteSession || threadsRuntimeCache.hasteSession,
         viewerUsername: resolvedViewerUsername || threadsRuntimeCache.viewerUsername,
         viewerPk: resolvedViewerPk || threadsRuntimeCache.viewerPk,
         lastHtml: pageRes.html,
@@ -4476,19 +4516,177 @@ async function fetchThreadsReceivedReplies(windowHours, preResolvedSession = nul
   throw new Error(\`拉取 Threads 收到的回复失败（\${summary || '请确认已登录 threads.com 后重试'}）\`);
 }
 
-async function discoverThreadsHideMutation(origin, htmlSource, options = {}) {
-  // 先检查 6 小时本地缓存
-  try {
-    const stored = await chrome.storage.local.get(['threadsHideMutationCache']);
-    const cached = stored.threadsHideMutationCache;
-    if (cached && cached.docId && Date.now() - Number(cached.discoveredAt || 0) < 6 * 3600 * 1000) {
-      return cached;
+function extractBalancedBraces(str, openBraceIdx, maxLen = 600) {
+  if (!str || str[openBraceIdx] !== '{') return '';
+  let depth = 0;
+  let inStr = '';
+  let escaped = false;
+  const end = Math.min(str.length, openBraceIdx + maxLen);
+  for (let i = openBraceIdx; i < end; i++) {
+    const ch = str[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\\\') {
+        escaped = true;
+      } else if (ch === inStr) {
+        inStr = '';
+      }
+      continue;
     }
-  } catch {
-    // ignore cache read failure
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) return str.slice(openBraceIdx, i + 1);
+    }
+  }
+  return '';
+}
+
+function scoreThreadsHideMutationCandidate(opName, snippet = '') {
+  const name = String(opName || '');
+  const ctx = String(snippet || '');
+  if (!name) return 0;
+  // 排除反向操作、点赞数隐藏、隐藏词以及“不感兴趣 (HidePost)”
+  if (/unhush|unhide|likecount|like_count|hidelikes|hide_likes|hiddenwords|hidden_words|hidepost|hide_post/i.test(name)) {
+    return 0;
+  }
+  if (/xdt_text_app_hush_reply/i.test(ctx)) {
+    return 100;
+  }
+  if (/hush/i.test(name)) {
+    return 95;
+  }
+  if (/hide(?:reply|comment|foreveryone|for_everyone)/i.test(name)) {
+    return 75;
+  }
+  return 0;
+}
+
+function extractThreadsMutationArgNames(js, opName, fallbackCenterIdx = -1) {
+  const argNames = [];
+  const collectArgs = (text) => {
+    for (const am of text.matchAll(/kind:"LocalArgument",name:"([^"]+)"/g)) {
+      if (am[1] && !argNames.includes(am[1])) {
+        argNames.push(am[1]);
+      }
+    }
+  };
+  const defIdx = js.indexOf(\`__d("\${opName}.\`);
+  if (defIdx >= 0) {
+    collectArgs(js.slice(defIdx, defIdx + 1800));
+  }
+  if (argNames.length === 0 && fallbackCenterIdx >= 0) {
+    collectArgs(js.slice(Math.max(0, fallbackCenterIdx - 1500), fallbackCenterIdx + 200));
+  }
+  return argNames.length > 0 ? argNames : ['mediaID'];
+}
+
+function extractThreadsHideMutationFromJs(js, discoveredOps = null) {
+  if (!js || typeof js !== 'string') return null;
+  let best = null;
+
+  const considerCandidate = (opName, docId, snippet, centerIdx) => {
+    if (discoveredOps && opName && !discoveredOps.includes(opName)) {
+      discoveredOps.push(opName);
+    }
+    const score = scoreThreadsHideMutationCandidate(opName, snippet);
+    if (score <= 0) return;
+    if (!best || score > best.score) {
+      best = {
+        score,
+        opName,
+        docId,
+        argNames: extractThreadsMutationArgNames(js, opName, centerIdx),
+      };
+    }
+  };
+
+  // 1) 新版 Threads Web 编译格式：Relay Request 内联 params:{id:"...",...,name:"useTHHushMutationHushMutation",operationKind:"mutation"}
+  const paramsStartRe = /params:\\{/g;
+  let pm;
+  while ((pm = paramsStartRe.exec(js)) !== null) {
+    const block = extractBalancedBraces(js, pm.index + 7, 600);
+    if (!block || !/operationKind:"mutation"/.test(block)) continue;
+    const idM = block.match(/\\bid:"(\\d{10,22})"/);
+    const nameM = block.match(/\\bname:"([A-Za-z0-9_]+)"/);
+    if (!idM || !nameM) continue;
+    const opName = nameM[1];
+    const docId = idM[1];
+    const contextSnippet = js.slice(Math.max(0, pm.index - 1500), pm.index + block.length + 20);
+    considerCandidate(opName, docId, contextSnippet, pm.index);
   }
 
-  if (threadsHideMutationDiscoveryPromise) {
+  // 2) 兼容独立 RelayOperation 模块格式：__d("...Mutation...RelayOperation",[],(function(...){...exports="..."}))
+  const opRe = /__d\\("([^"]*Mutation[^"]*RelayOperation)",\\[\\],\\(function\\([^)]*\\)\\{[^}]*exports="(\\d{10,22})"/g;
+  let om;
+  while ((om = opRe.exec(js)) !== null) {
+    const rawName = om[1];
+    const docId = om[2];
+    const opName = rawName.replace(/_(?:threads|facebook)RelayOperation$/, '');
+    const defIdx = js.indexOf(\`__d("\${opName}.\`);
+    const contextSnippet = defIdx >= 0 ? js.slice(defIdx, defIdx + 1800) : '';
+    considerCandidate(opName, docId, contextSnippet, defIdx >= 0 ? defIdx : om.index);
+  }
+
+  if (!best) return null;
+  return {
+    opName: best.opName,
+    docId: best.docId,
+    argNames: best.argNames,
+    discoveredAt: Date.now(),
+  };
+}
+
+function collectThreadsJsUrlsFromRsrcMap(rsrcMap, preferredKeys = [], alreadySeen = null, limit = 35) {
+  const urls = [];
+  const seenUrls = new Set(alreadySeen || []);
+  const pushKey = (key) => {
+    const entry = rsrcMap?.[key];
+    const src = typeof entry?.src === 'string' ? entry.src : '';
+    if (entry?.type === 'js' && src.startsWith('https://') && !seenUrls.has(src)) {
+      seenUrls.add(src);
+      urls.push(src);
+    }
+  };
+  for (const key of preferredKeys) {
+    if (urls.length >= limit) break;
+    pushKey(key);
+  }
+  if (rsrcMap && typeof rsrcMap === 'object' && urls.length < limit) {
+    for (const key of Object.keys(rsrcMap)) {
+      if (urls.length >= limit) break;
+      pushKey(key);
+    }
+  }
+  return urls;
+}
+
+async function discoverThreadsHideMutation(origin, htmlSource, options = {}) {
+  const forceRefresh = Boolean(options?.forceRefresh);
+
+  // 先检查 6 小时本地缓存（排除已废弃或误命中的 HidePost 缓存）
+  if (!forceRefresh) {
+    try {
+      const stored = await chrome.storage.local.get(['threadsHideMutationCache']);
+      const cached = stored.threadsHideMutationCache;
+      if (
+        cached &&
+        cached.docId &&
+        !/hidepost|hide_post/i.test(String(cached.opName || '')) &&
+        Date.now() - Number(cached.discoveredAt || 0) < 6 * 3600 * 1000
+      ) {
+        return { ...cached, fromCache: true };
+      }
+    } catch {
+      // ignore cache read failure
+    }
+  }
+
+  if (!forceRefresh && threadsHideMutationDiscoveryPromise) {
     return threadsHideMutationDiscoveryPromise;
   }
 
@@ -4496,6 +4694,10 @@ async function discoverThreadsHideMutation(origin, htmlSource, options = {}) {
     Number(options?.chunkTimeoutMs) > 0
       ? Number(options.chunkTimeoutMs)
       : THREADS_CHUNK_FETCH_TIMEOUT_MS;
+  const bootloaderTimeoutMs =
+    Number(options?.chunkTimeoutMs) > 0
+      ? Number(options.chunkTimeoutMs)
+      : 8000;
 
   const discoveryRun = (async () => {
     let html = htmlSource || threadsRuntimeCache.lastHtml || '';
@@ -4507,6 +4709,8 @@ async function discoverThreadsHideMutation(origin, htmlSource, options = {}) {
           const parsed = parseThreadsHtmlPage(html);
           if (parsed.fbDtsg) threadsRuntimeCache.fbDtsg = parsed.fbDtsg;
           if (parsed.lsd) threadsRuntimeCache.lsd = parsed.lsd;
+          if (parsed.rev) threadsRuntimeCache.rev = parsed.rev;
+          if (parsed.hasteSession) threadsRuntimeCache.hasteSession = parsed.hasteSession;
           threadsRuntimeCache.lastHtml = html;
           threadsRuntimeCache.fetchedAt = Date.now();
         }
@@ -4516,29 +4720,65 @@ async function discoverThreadsHideMutation(origin, htmlSource, options = {}) {
     }
 
     if (!html) return null;
-    const unesc = html.replace(/\\\\\\//g, '/');
+    const parsedFromHtml = parseThreadsHtmlPage(html);
+    const rev = parsedFromHtml.rev || threadsRuntimeCache.rev || '';
+    const hasteSession = parsedFromHtml.hasteSession || threadsRuntimeCache.hasteSession || '';
+    const lsd = parsedFromHtml.lsd || threadsRuntimeCache.lsd || '';
+    if (parsedFromHtml.rev && !threadsRuntimeCache.rev) threadsRuntimeCache.rev = parsedFromHtml.rev;
+    if (parsedFromHtml.hasteSession && !threadsRuntimeCache.hasteSession) {
+      threadsRuntimeCache.hasteSession = parsedFromHtml.hasteSession;
+    }
+    if (parsedFromHtml.lsd && !threadsRuntimeCache.lsd) threadsRuntimeCache.lsd = parsedFromHtml.lsd;
 
-    // 直接从 HTML 内联脚本或 rsrcMap 定位 OverflowMenu / Hide 相关 JS 分片
-    const inlineOpMatch = unesc.match(
-      /__d\\("((?:Barcelona|useBarcelona|TextPostApp)[A-Za-z0-9_]*Hide(?:Reply|Post|Comment|ForEveryone)[A-Za-z0-9_]*Mutation[A-Za-z0-9_]*_threadsRelayOperation)"[^"]*exports="(\\d{10,22})"/i,
-    );
-    if (inlineOpMatch) {
-      const found = {
-        opName: inlineOpMatch[1].replace(/_threadsRelayOperation$/, ''),
-        docId: inlineOpMatch[2],
-        argNames: ['mediaID', 'media_id'],
-        discoveredAt: Date.now(),
-      };
-      await chrome.storage.local.set({ threadsHideMutationCache: found }).catch(() => {});
-      return found;
+    const unesc = html.replace(/\\\\\\//g, '/');
+    const discoveredOps = [];
+
+    // 1) 直接检查 HTML 内联脚本
+    const inlineFound = extractThreadsHideMutationFromJs(unesc, discoveredOps);
+    if (inlineFound) {
+      await chrome.storage.local.set({ threadsHideMutationCache: inlineFound }).catch(() => {});
+      return inlineFound;
     }
 
-    // 收集与 OverflowMenu / Hide / PostMenu 相关的 rsrcMap key
+    const scanChunkUrls = async (urls) => {
+      if (!urls || urls.length === 0) return null;
+      const discoveryAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      let foundMutation = null;
+
+      await mapWithConcurrency(urls, THREADS_DISCOVERY_CONCURRENCY, async (chunkUrl) => {
+        if (foundMutation || discoveryAbortController?.signal?.aborted) return;
+        try {
+          const r = await fetchWithTimeout(
+            chunkUrl,
+            {
+              method: 'GET',
+              ...(discoveryAbortController ? { signal: discoveryAbortController.signal } : {}),
+            },
+            chunkTimeoutMs,
+          );
+          if (!r.ok || foundMutation || discoveryAbortController?.signal?.aborted) return;
+          const js = await r.text();
+          if (foundMutation || discoveryAbortController?.signal?.aborted) return;
+          const matched = extractThreadsHideMutationFromJs(js, discoveredOps);
+          if (matched && !foundMutation) {
+            foundMutation = matched;
+            discoveryAbortController?.abort();
+          }
+        } catch {
+          // skip unreachable, timed-out, or aborted chunk
+        }
+      });
+
+      return foundMutation;
+    };
+
+    // 2) 从 SSR HTML compMap / rsrcMap 定位 OverflowMenu / Hush / Hide 相关 JS 分片
     const candidateKeys = new Set();
     const modPatterns = [
       /"BarcelonaPostOverflowMenuLoggedInContent[^"]*":\\{"r":\\[([^\\]]+)\\]/g,
       /"BarcelonaPostOverflowMenuPopover[^"]*":\\{"r":\\[([^\\]]+)\\]/g,
-      /"[^"]*Hide(?:Reply|Post|Comment)[^"]*":\\{"r":\\[([^\\]]+)\\]/gi,
+      /"BarcelonaPostOverflowMenuHushOption[^"]*":\\{"r":\\[([^\\]]+)\\]/g,
+      /"[^"]*(?:Hush|HideReply|HideComment|HideForEveryone)[^"]*":\\{"r":\\[([^\\]]+)\\]/gi,
     ];
     for (const re of modPatterns) {
       let mm;
@@ -4549,80 +4789,89 @@ async function discoverThreadsHideMutation(origin, htmlSource, options = {}) {
       }
     }
 
-    const chunkUrls = [];
+    const htmlChunkUrls = [];
     for (const k of candidateKeys) {
       const esc = k.replace(/[.*+?^$\{}()|[\\]\\\\]/g, '\\\\$&');
-      const urlM = unesc.match(new RegExp('"' + esc + '":\\{"type":"js","src":"([^"]+)"'));
-      if (urlM && urlM[1] && urlM[1].startsWith('https://')) {
-        chunkUrls.push(urlM[1]);
+      const entryM = unesc.match(new RegExp('"' + esc + '":\\{([^}]{1,500})\\}'));
+      if (entryM && /"type":"js"/.test(entryM[1])) {
+        const srcM = entryM[1].match(/"src":"([^"]+)"/);
+        if (srcM && srcM[1] && srcM[1].startsWith('https://')) {
+          htmlChunkUrls.push(srcM[1]);
+        }
       }
     }
 
-    const uniqueUrls = Array.from(new Set(chunkUrls)).slice(0, 10);
-    const discoveredOps = [];
-    const discoveryAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    let foundMutation = null;
+    const uniqueHtmlUrls = Array.from(new Set(htmlChunkUrls)).slice(0, 10);
+    const htmlFound = await scanChunkUrls(uniqueHtmlUrls);
+    if (htmlFound) {
+      await chrome.storage.local.set({ threadsHideMutationCache: htmlFound }).catch(() => {});
+      return htmlFound;
+    }
 
-    await mapWithConcurrency(uniqueUrls, THREADS_DISCOVERY_CONCURRENCY, async (chunkUrl) => {
-      if (foundMutation || discoveryAbortController?.signal?.aborted) return;
-      try {
-        const r = await fetchWithTimeout(
-          chunkUrl,
-          {
-            method: 'GET',
-            ...(discoveryAbortController ? { signal: discoveryAbortController.signal } : {}),
+    // 3) Meta Bootloader 动态加载入口：BarcelonaPostOverflowMenuLoggedInContent.react 是懒加载组件，
+    // 不在 SSR 初始 HTML compMap 中，需通过 /ajax/bootloader-endpoint/ 获取其依赖 JS 分片
+    let bootloaderStatus = 0;
+    let bootloaderChunks = 0;
+    const seenUrls = new Set(uniqueHtmlUrls);
+    try {
+      const blParams = new URLSearchParams();
+      blParams.set('modules', 'BarcelonaPostOverflowMenuLoggedInContent.react');
+      blParams.set('__a', '1');
+      if (rev) blParams.set('__rev', rev);
+      if (hasteSession) blParams.set('__hs', hasteSession);
+      blParams.set('__user', '0');
+      if (lsd) blParams.set('lsd', lsd);
+      const blUrl = \`\${origin}/ajax/bootloader-endpoint/?\${blParams.toString()}\`;
+
+      const blRes = await fetchWithTimeout(
+        blUrl,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: {
+            Accept: '*/*',
+            'x-requested-with': 'XMLHttpRequest',
           },
-          chunkTimeoutMs,
-        );
-        if (!r.ok || foundMutation || discoveryAbortController?.signal?.aborted) return;
-        const js = await r.text();
-        if (foundMutation || discoveryAbortController?.signal?.aborted) return;
-        const opRe = /__d\\("([^"]*Mutation[^"]*RelayOperation)",\\[\\],\\(function\\([^)]*\\)\\{[^}]*exports="(\\d{10,22})"/g;
-        let om;
-        while ((om = opRe.exec(js)) !== null) {
-          const rawName = om[1];
-          const docId = om[2];
-          discoveredOps.push(rawName);
-          if (/hide/i.test(rawName) && !/unhide|likecount|like_count/i.test(rawName)) {
-            const opName = rawName.replace(/_(?:threads|facebook)RelayOperation$/, '');
-            const argNames = [];
-            const defIdx = js.indexOf(\`__d("\${opName}.\`);
-            if (defIdx >= 0) {
-              const snippet = js.slice(defIdx, defIdx + 1200);
-              for (const am of snippet.matchAll(/kind:"LocalArgument",name:"([^"]+)"/g)) {
-                argNames.push(am[1]);
-              }
-            }
-            if (!foundMutation) {
-              foundMutation = {
-                opName,
-                docId,
-                argNames: argNames.length > 0 ? argNames : ['mediaID'],
-                discoveredAt: Date.now(),
-              };
-              discoveryAbortController?.abort();
-            }
-            return;
+        },
+        bootloaderTimeoutMs,
+      );
+      bootloaderStatus = blRes.status || 0;
+      if (blRes.ok) {
+        const rawText = await blRes.text();
+        const cleaned = rawText.replace(/^\\s*for\\s*\\(\\s*;\\s*;\\s*\\)\\s*;\\s*/, '').trim();
+        if (cleaned.startsWith('{')) {
+          const blData = JSON.parse(cleaned);
+          const allResources = Array.isArray(blData?.hrp?.allResources) ? blData.hrp.allResources : [];
+          const rsrcMap = blData?.hrp?.hsrp?.hblp?.rsrcMap || blData?.hsrp?.hblp?.rsrcMap || {};
+          const blUrls = collectThreadsJsUrlsFromRsrcMap(rsrcMap, allResources, seenUrls, 35);
+          bootloaderChunks = blUrls.length;
+          const blFound = await scanChunkUrls(blUrls);
+          if (blFound) {
+            await chrome.storage.local.set({ threadsHideMutationCache: blFound }).catch(() => {});
+            return blFound;
           }
         }
-      } catch {
-        // skip unreachable, timed-out, or aborted chunk
       }
-    });
-
-    if (foundMutation) {
-      await chrome.storage.local.set({ threadsHideMutationCache: foundMutation }).catch(() => {});
-      return foundMutation;
+    } catch {
+      // ignore bootloader fetch/parse failure and report diagnostics below
     }
 
     appendDebugLog('warn', 'threads', 'threads.hide_discovery_miss', {
-      checkedChunks: uniqueUrls.length,
+      checkedChunks: uniqueHtmlUrls.length + bootloaderChunks,
+      htmlChunks: uniqueHtmlUrls.length,
+      bootloaderStatus,
+      bootloaderChunks,
+      hasRev: Boolean(rev),
+      hasHs: Boolean(hasteSession),
+      hasLsd: Boolean(lsd),
       discoveredOps: discoveredOps.slice(0, 20),
     });
     return null;
   })();
 
-  threadsHideMutationDiscoveryPromise = discoveryRun;
+  if (!forceRefresh) {
+    threadsHideMutationDiscoveryPromise = discoveryRun;
+  }
   try {
     return await discoveryRun;
   } finally {
@@ -4655,6 +4904,7 @@ async function hideThreadsReplyForEveryone(item, preResolvedSession = null) {
           fbDtsg: parsed.fbDtsg || threadsRuntimeCache.fbDtsg,
           lsd: parsed.lsd || threadsRuntimeCache.lsd,
           rev: parsed.rev || threadsRuntimeCache.rev,
+          hasteSession: parsed.hasteSession || threadsRuntimeCache.hasteSession,
           viewerUsername: parsed.viewerUsername || threadsRuntimeCache.viewerUsername,
           viewerPk: parsed.viewerPk || threadsRuntimeCache.viewerPk,
           lastHtml: pageRes.html,
@@ -4668,11 +4918,10 @@ async function hideThreadsReplyForEveryone(item, preResolvedSession = null) {
 
   const attempts = [];
   let lastReason = '';
+  // Threads Web useTHHushMutationHushMutation 传入纯数字 media pk（将 composite pk_uid 规范化为 pk，保留非数字测试 ID）
+  const cleanReplyPk = /^\\d+_\\d+$/.test(replyId) ? replyId.split('_')[0] : replyId;
 
-  // 1) 主路径：Threads Web 原生 GraphQL /api/graphql
-  const mutation = await discoverThreadsHideMutation(origin, threadsRuntimeCache.lastHtml);
-  if (mutation && mutation.docId) {
-    const cleanReplyPk = replyId.split('_')[0] || replyId;
+  const executeThreadsHideMutation = async (mutation) => {
     const variables = {};
     for (const arg of mutation.argNames || ['mediaID']) {
       if (/containing|parent|root|thread/i.test(arg)) {
@@ -4681,16 +4930,16 @@ async function hideThreadsReplyForEveryone(item, preResolvedSession = null) {
         variables[arg] = true;
       } else if (/input/i.test(arg)) {
         variables[arg] = {
-          media_id: replyId,
+          media_id: cleanReplyPk,
           reply_id: cleanReplyPk,
           ...(containingThreadId ? { containing_thread_id: containingThreadId } : {}),
         };
       } else {
-        variables[arg] = arg.toLowerCase().includes('pk') ? cleanReplyPk : replyId;
+        variables[arg] = cleanReplyPk;
       }
     }
     if (Object.keys(variables).length === 0) {
-      variables.mediaID = replyId;
+      variables.mediaID = cleanReplyPk;
     }
 
     const gqlParams = new URLSearchParams();
@@ -4698,13 +4947,14 @@ async function hideThreadsReplyForEveryone(item, preResolvedSession = null) {
     gqlParams.set('__user', '0');
     gqlParams.set('__a', '1');
     if (threadsRuntimeCache.rev) gqlParams.set('__rev', threadsRuntimeCache.rev);
+    if (threadsRuntimeCache.hasteSession) gqlParams.set('__hs', threadsRuntimeCache.hasteSession);
     if (threadsRuntimeCache.fbDtsg) {
       gqlParams.set('fb_dtsg', threadsRuntimeCache.fbDtsg);
       gqlParams.set('jazoest', computeMetaJazoest(threadsRuntimeCache.fbDtsg));
     }
     if (threadsRuntimeCache.lsd) gqlParams.set('lsd', threadsRuntimeCache.lsd);
     gqlParams.set('fb_api_caller_class', 'RelayModern');
-    gqlParams.set('fb_api_req_friendly_name', mutation.opName || 'BarcelonaHideReplyMutation');
+    gqlParams.set('fb_api_req_friendly_name', mutation.opName || 'useTHHushMutationHushMutation');
     gqlParams.set('variables', JSON.stringify(variables));
     gqlParams.set('server_timestamps', 'true');
     gqlParams.set('doc_id', mutation.docId);
@@ -4721,7 +4971,7 @@ async function hideThreadsReplyForEveryone(item, preResolvedSession = null) {
             'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
             ...(csrftoken ? { 'x-csrftoken': csrftoken } : {}),
             ...(threadsRuntimeCache.lsd ? { 'x-fb-lsd': threadsRuntimeCache.lsd } : {}),
-            'x-fb-friendly-name': mutation.opName || 'BarcelonaHideReplyMutation',
+            'x-fb-friendly-name': mutation.opName || 'useTHHushMutationHushMutation',
             'x-ig-app-id': THREADS_WEB_APP_ID,
             'x-asbd-id': THREADS_WEB_ASBD_ID,
             'x-requested-with': 'XMLHttpRequest',
@@ -4743,17 +4993,36 @@ async function hideThreadsReplyForEveryone(item, preResolvedSession = null) {
       });
       if (res.ok && isThreadsHideSuccess(data)) {
         appendDebugLog('info', 'threads', 'threads.hide_ok', { alreadyHidden: false, url: gqlUrl, opName: mutation.opName, attempts }, Date.now() - startedAt);
-        return true;
+        return { ok: true };
       }
       if (isThreadsAlreadyHidden(data)) {
         appendDebugLog('info', 'threads', 'threads.hide_ok', { alreadyHidden: true, url: gqlUrl, opName: mutation.opName, attempts }, Date.now() - startedAt);
-        return true;
+        return { ok: true };
       }
-      lastReason = errMsg || \`HTTP \${res.status}\`;
+      return { ok: false, reason: errMsg || \`HTTP \${res.status}\` };
     } catch (err) {
       const errText = err instanceof Error ? err.message : String(err);
       attempts.push({ url: gqlUrl, opName: mutation.opName, error: errText });
-      lastReason = errText;
+      return { ok: false, reason: errText };
+    }
+  };
+
+  // 1) 主路径：Threads Web 原生 GraphQL /api/graphql
+  const mutation = await discoverThreadsHideMutation(origin, threadsRuntimeCache.lastHtml);
+  if (mutation && mutation.docId) {
+    const firstTry = await executeThreadsHideMutation(mutation);
+    if (firstTry.ok) return true;
+    lastReason = firstTry.reason || '';
+
+    // 若命中了过期缓存的 doc_id，自动失效缓存并重新通过 Bootloader 发现一次后重试
+    if (mutation.fromCache) {
+      await chrome.storage.local.remove(['threadsHideMutationCache']).catch(() => {});
+      const refreshed = await discoverThreadsHideMutation(origin, threadsRuntimeCache.lastHtml, { forceRefresh: true });
+      if (refreshed && refreshed.docId && refreshed.docId !== mutation.docId) {
+        const retryTry = await executeThreadsHideMutation(refreshed);
+        if (retryTry.ok) return true;
+        lastReason = retryTry.reason || lastReason;
+      }
     }
   } else {
     lastReason = '未能在 Threads 前端脚本中解析到对所有人隐藏 (Hide for everyone) 的 GraphQL Mutation';
@@ -10686,7 +10955,7 @@ switchPage(PAGE_TITLE_KEYS[initialHash] ? initialHash : 'queue');
 refreshState(true);
 `;
 
-  const readmeMd = `# 喷子杀手 / Troller Breaker Chrome Extension (v1.1.4 · BYOK)
+  const readmeMd = `# 喷子杀手 / Troller Breaker Chrome Extension (v1.1.5 · BYOK)
 
 > 不是为了“审查”，而是为了维护讨论，拒绝阴阳怪气。  
 > Built to protect real discussions—not to censor different opinions.
@@ -10719,7 +10988,7 @@ refreshState(true);
     {
       path: 'manifest.json',
       language: 'json',
-      description: 'Chrome Manifest V3 插件清单（v1.1.4，支持微博 / X / 即刻 / Threads、多 AI 模型与六语界面）',
+      description: 'Chrome Manifest V3 插件清单（v1.1.5，支持微博 / X / 即刻 / Threads、多 AI 模型与六语界面）',
       content: manifestJson,
     },
     {
@@ -10780,7 +11049,7 @@ refreshState(true);
     {
       path: 'README.md',
       language: 'markdown',
-      description: 'v1.1.4 多语言安装与使用说明',
+      description: 'v1.1.5 多语言安装与使用说明',
       content: readmeMd,
     },
   ];

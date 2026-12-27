@@ -5,7 +5,7 @@ import { buildExtensionFiles } from './extensionBuilder';
 import { CWS_LAUNCH_KIT } from './cwsLaunchKit';
 import { generateShieldIconPng } from './pngIcon';
 
-test('buildExtensionFiles produces a v1.1.4 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
+test('buildExtensionFiles produces a v1.1.5 multi-provider i18n BYOK MV3 extension with zero hardcoded API keys', () => {
   const files = buildExtensionFiles({
     unfriendlyThreshold: 0.78,
     minHostilityScore: 1.5,
@@ -39,7 +39,7 @@ test('buildExtensionFiles produces a v1.1.4 multi-provider i18n BYOK MV3 extensi
   });
 
   const paths = files.map((f) => f.path);
-  assert.equal(files.length, 17, 'Expected 17 source files in v1.1.4 extension');
+  assert.equal(files.length, 17, 'Expected 17 source files in v1.1.5 extension');
   for (const required of [
     'manifest.json',
     '_locales/zh_CN/messages.json',
@@ -83,7 +83,7 @@ test('buildExtensionFiles produces a v1.1.4 multi-provider i18n BYOK MV3 extensi
   const manifestEntry = files.find((f) => f.path === 'manifest.json')!;
   const manifest = JSON.parse(manifestEntry.content);
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.1.4');
+  assert.equal(manifest.version, '1.1.5');
   assert.equal(manifest.default_locale, 'zh_CN');
   assert.equal(manifest.background.type, undefined, 'Classic SW required for importScripts("i18n.js")');
   assert.equal(manifest.options_ui.open_in_tab, true);
@@ -1221,7 +1221,7 @@ test('Weibo deletion uses destroyComment (no 404), handles code 100000, already-
     'webtransport',
     'xmlhttprequest',
   ]);
-  assert.equal(dnrRulesAdded.length, 7);
+  assert.equal(dnrRulesAdded.length, 9);
   for (const rule of dnrRulesAdded) {
     assert.deepEqual(
       Array.from(rule.condition.initiatorDomains || []),
@@ -3643,6 +3643,145 @@ test('discoverThreadsHideMutation deduplicates concurrent cache-miss calls, time
   assert.equal(missRes, null);
   assert.equal(hungAborts, 2, 'Both hung chunk fetches must be aborted by timeout');
   assert.ok(hungElapsedMs < 500, `Hung discovery should time out quickly, took ${hungElapsedMs}ms`);
+});
+
+test('Threads hide-for-everyone discovers useTHHushMutationHushMutation via Bootloader, ignores HidePost, normalizes composite PK, recognizes XDTTextAppHushReplyResponse, and retries stale cached doc_id', async () => {
+  const files = buildExtensionFiles();
+  const bootloaderCalls: string[] = [];
+  const gqlBodies: URLSearchParams[] = [];
+
+  // Reproduces real Threads /activity/replies SSR HTML where BarcelonaPostOverflowMenuLoggedInContent is lazy-loaded (absent from initial compMap)
+  const ssrHtmlWithoutOverflowMenu = `
+    <!doctype html><html><body>
+      <script type="application/json">{"require":[["DTSGInitialData",[],{"token":"dtsg_live_123"}],["LSD",[],{"token":"lsd_live_456"}]]}</script>
+      <script>"client_revision":1032998877,"haste_session":"20481.HYP:barcelona_web_pkg.2.1...0"</script>
+    </body></html>
+  `;
+
+  const noiseChunkJs = `
+    __d("useBarcelonaHidePostMutation.threads.graphql",[],(function(t,n,r,o,a,i){var e={kind:"Request",params:{id:"99999999999999999",metadata:{},name:"useBarcelonaHidePostMutation",operationKind:"mutation",text:null}};a.exports=e}),null);
+    __d("useTHUnhushMutationUnhushMutation.threads.graphql",[],(function(t,n,r,o,a,i){var e={kind:"Request",params:{id:"88888888888888888",metadata:{},name:"useTHUnhushMutationUnhushMutation",operationKind:"mutation",text:null}};a.exports=e}),null);
+  `;
+
+  const hushChunkJs = `
+    __d("useTHHushMutationHushMutation.threads.graphql",[],(function(t,n,r,o,a,i){"use strict";var e=(function(){var e=[{defaultValue:null,kind:"LocalArgument",name:"mediaID"}],t=[{alias:"record",args:[{kind:"Variable",name:"media_id",variableName:"mediaID"}],concreteType:"XDTTextAppHushReplyResponse",kind:"LinkedField",name:"xdt_text_app_hush_reply",plural:!1,selections:[{alias:null,args:null,kind:"ScalarField",name:"__typename",storageKey:null}],storageKey:null}];return{fragment:{argumentDefinitions:e,kind:"Fragment",metadata:null,name:"useTHHushMutationHushMutation",selections:t,type:"Mutation",abstractKey:null},kind:"Request",operation:{argumentDefinitions:e,kind:"Operation",name:"useTHHushMutationHushMutation",selections:t},params:{id:"40638286462481339",metadata:{is_fully_www_executable:!0},name:"useTHHushMutationHushMutation",operationKind:"mutation",text:null}}})();a.exports=e}),null);
+  `;
+
+  const bootloaderPayload =
+    'for (;;);' +
+    JSON.stringify({
+      hrp: {
+        allResources: ['k_noise', 'k_hush'],
+        hsrp: {
+          hblp: {
+            rsrcMap: {
+              k_noise: { type: 'js', src: 'https://static.cdninstagram.com/rsrc.php/noise_menu.js' },
+              k_hush: { type: 'js', src: 'https://static.cdninstagram.com/rsrc.php/hush_mutation.js' },
+            },
+          },
+        },
+      },
+    });
+
+  const { sandbox, store } = bootBackgroundSandbox(files, {
+    cookiesHandler: () => [
+      { name: 'sessionid', value: 'sess_ok', domain: '.threads.com' },
+      { name: 'csrftoken', value: 'csrf_ok', domain: '.threads.com' },
+      { name: 'ds_user_id', value: '70123456789', domain: '.threads.com' },
+    ],
+    fetchHandler: async (url, init) => {
+      if (url.includes('/activity/replies')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () => ssrHtmlWithoutOverflowMenu,
+        };
+      }
+      if (url.includes('/ajax/bootloader-endpoint/')) {
+        bootloaderCalls.push(url);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          text: async () => bootloaderPayload,
+        };
+      }
+      if (url.includes('noise_menu.js')) {
+        return { ok: true, status: 200, json: async () => ({}), text: async () => noiseChunkJs };
+      }
+      if (url.includes('hush_mutation.js')) {
+        return { ok: true, status: 200, json: async () => ({}), text: async () => hushChunkJs };
+      }
+      if (url.includes('/api/graphql')) {
+        const params = new URLSearchParams(String(init?.body || ''));
+        gqlBodies.push(params);
+        if (params.get('doc_id') === '11111111111111111') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ errors: [{ message: 'Persisted query not found' }] }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: { record: { __typename: 'XDTTextAppHushReplyResponse' } } }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    },
+  });
+
+  const hideFn = sandbox.hideThreadsReplyForEveryone as (
+    item: { id: string; targetId?: string },
+    preResolvedSession?: Record<string, unknown>,
+  ) => Promise<boolean>;
+
+  const session = {
+    loggedIn: true,
+    baseOrigin: 'https://www.threads.com',
+    csrftoken: 'csrf_ok',
+    selfUid: '70123456789',
+  };
+
+  // Scenario 1: Cold cache -> fetches SSR HTML -> misses compMap -> calls Bootloader -> ignores HidePost/Unhush -> discovers useTHHushMutationHushMutation
+  const ok1 = await hideFn({ id: '3541234567890_998877', targetId: '3540000000000' }, session);
+  assert.equal(ok1, true);
+  assert.equal(bootloaderCalls.length, 1, 'Expected one Bootloader endpoint call');
+  assert.ok(
+    bootloaderCalls[0].includes('modules=BarcelonaPostOverflowMenuLoggedInContent.react'),
+    `Unexpected bootloader URL: ${bootloaderCalls[0]}`,
+  );
+  assert.ok(bootloaderCalls[0].includes('__rev=1032998877'));
+  assert.ok(bootloaderCalls[0].includes('__hs=20481.HYP'));
+  assert.ok(bootloaderCalls[0].includes('lsd=lsd_live_456'));
+
+  assert.equal(gqlBodies.length, 1);
+  assert.equal(gqlBodies[0].get('doc_id'), '40638286462481339');
+  assert.equal(gqlBodies[0].get('fb_api_req_friendly_name'), 'useTHHushMutationHushMutation');
+  assert.deepEqual(JSON.parse(gqlBodies[0].get('variables') || '{}'), { mediaID: '3541234567890' });
+
+  const cached = store.threadsHideMutationCache as { opName: string; docId: string; argNames: string[] };
+  assert.equal(cached.opName, 'useTHHushMutationHushMutation');
+  assert.equal(cached.docId, '40638286462481339');
+  assert.deepEqual(cached.argNames, ['mediaID']);
+
+  // Scenario 2: Stale cached doc_id fails on first GraphQL call -> invalidates cache, refreshes via Bootloader, retries, and succeeds
+  store.threadsHideMutationCache = {
+    opName: 'useTHHushMutationHushMutation',
+    docId: '11111111111111111',
+    argNames: ['mediaID'],
+    discoveredAt: Date.now(),
+  };
+
+  const ok2 = await hideFn({ id: '3549999999999_12345' }, session);
+  assert.equal(ok2, true);
+  assert.equal(bootloaderCalls.length, 2, 'Expected Bootloader refresh after stale cached doc_id failed');
+  assert.equal(gqlBodies.length, 3, 'Expected stale doc_id attempt followed by refreshed doc_id retry');
+  assert.equal(gqlBodies[1].get('doc_id'), '11111111111111111');
+  assert.equal(gqlBodies[2].get('doc_id'), '40638286462481339');
+  assert.deepEqual(JSON.parse(gqlBodies[2].get('variables') || '{}'), { mediaID: '3549999999999' });
 });
 
 test('runChunkedBatchEnforce in options.js skips per-chunk refreshState and refreshes once in finally', () => {
